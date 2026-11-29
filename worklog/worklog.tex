@@ -64,7 +64,6 @@ Cleanup & Branch \f{cleanup/after-pr14} (entry below). \\
 \midrule
 \textbf{Needs you} & \\
 & The paper's abstract leads with the warm start's energy score and does not mention its empty-plan probability. \\
-& \f{paper/Shared.tex}: confirm the author email addresses. \\
 & The repository is public: confirm this is intended, given the draft paper, the missing license and \spr{26}'s restricted EMA data. \\
 & Archive the original repository, or close its duplicate PRs and issues. \\
 & \spr{16}: confirm the MIT license with Hanjing Xu, who wrote most of the original code. \\
@@ -75,6 +74,17 @@ Cleanup & Branch \f{cleanup/after-pr14} (entry below). \\
 
 % ---------------------------------------------------------------------------
 \section*{Entries}
+
+
+\entry{29 Nov 2026}{First author's email corrected in the paper}
+\field{Request}The user gave the email address the paper should list.
+
+\field{Change}Commit \f{a97e308} on \f{cleanup/after-pr14}:
+\f{paper/Shared.tex} now gives that address, and \f{paper/Main.pdf} is
+rebuilt with \f{paper/build.sh}.
+
+\field{Verification}The rebuilt PDF's text differs from the previous one
+only in the email line. This PDF rebuilt.
 
 
 \entry{29 Nov 2026}{Cleanup after \spr{14}}
@@ -93,7 +103,7 @@ before).
 \item Removed \f{paper/overleaf.zip}, a 2\,MB copy of \f{paper/} (every
 file identical); Overleaf can take the directory itself.
 \item \raggedright Removed 13 old figures that nothing in the repository
-draws or references: \f{energy\_gap},\f{flow\_curve\_empty\_window},
+draws or references: \f{energy\_gap}, \f{flow\_curve\_empty\_window},
 \f{gurobi\_trajectory}, \f{lambda\_windows}, \f{performance\_distribution},
 \f{qaoa\_depth}, \f{qaoa\_transfer}, \f{ratio\_by\_family},
 \f{raw\_sa\_feasibility}, \f{slide\_check}, \f{time\_vs\_quality} and
