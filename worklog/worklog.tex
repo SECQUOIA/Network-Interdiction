@@ -19,11 +19,14 @@
 \newcommand{\field}[1]{\keeplines{3}\textbf{#1}\quad}
 \newcommand{\pr}[1]{\href{https://github.com/anurag-r20/Network-Interdiction/pull/#1}{PR~\##1}}
 \newcommand{\iss}[1]{\href{https://github.com/anurag-r20/Network-Interdiction/issues/#1}{\##1}}
+% The same for SECQUOIA/Network-Interdiction, used from 29 November on.
+\newcommand{\spr}[1]{\href{https://github.com/SECQUOIA/Network-Interdiction/pull/#1}{PR~\##1}}
+\newcommand{\siss}[1]{\href{https://github.com/SECQUOIA/Network-Interdiction/issues/#1}{\##1}}
 \newcommand{\f}[1]{\texttt{#1}}
 
 \title{Network Interdiction --- Work Log}
 \author{Maintained by Claude Code and Codex for Anurag Ramesh}
-\date{Last updated: 26 October 2026}
+\date{Last updated: 29 November 2026}
 
 \begin{document}
 \maketitle
@@ -32,39 +35,102 @@
 entry is added, and this PDF rebuilt, each time a piece of code is changed or
 implemented. Page~1 is always the current state.
 
-\section*{Current state (25 October 2026)}
+\section*{Current state (29 November 2026)}
 
+Numbers on this page are those of
+\href{https://github.com/SECQUOIA/Network-Interdiction}{SECQUOIA/Network-Interdiction}.
+Entries before 29 November use the original repository's; its PR~$n$ is
+PR~$n-10$ here ($n$ = 25 to 37).
+
+{\small
 \begin{tabularx}{\linewidth}{@{}lX@{}}
 \toprule
 \textbf{Pull requests} & \\
-\pr{20}--\pr{24} & Merged: \pr{20} and \pr{21} on 6 October; \pr{22}, \pr{23} and \pr{24} on 15 October (by bernalde). \\
-\pr{25}--\pr{37} & \emph{Open.} All opened by bernalde on 15 October; CI green; no independent review on GitHub. Reviewed locally on 22 October (entry below): none is ready as is. \pr{29}, \pr{33} and \pr{37} need changes; the others need small fixes. Nothing has been posted to GitHub. \\
-Merge order & Two stacks: \pr{25}$\to$\pr{27}$\to$\pr{29}$\to$\pr{36}$\to$\pr{37} and \pr{28}$\to$\pr{30}$\to$\pr{31}$\to$\pr{32}$\to$\pr{35}. \pr{26}, \pr{33} and \pr{34} stand alone. \pr{37} already contains \pr{28} and \pr{30}--\pr{35}, so it must not be merged first. \\
+\spr{14} & Merged on 29 November (\f{56d9ab2}): results notebook, paper, slides and this log. Checked locally; no review on GitHub. \\
+\spr{15}--\spr{27} & \emph{Open}; copies of the original PRs 25--37; CI green; no reviews. 22 October review: \spr{19}, \spr{23} and \spr{27} need changes, the others small fixes; not posted. \\
+Merge order & \spr{15}$\to$\spr{17}$\to$\spr{19}$\to$\spr{26}$\to$\spr{27}, and\newline \spr{18}$\to$\spr{20}$\to$\spr{21}$\to$\spr{22}$\to$\spr{25}; \spr{16}, \spr{23} and \spr{24} stand alone. \spr{27} contains \spr{18} and \spr{20}--\spr{25}, so it must not be merged first. \\
+Cleanup & Branch \f{cleanup/after-pr14} (entry below). \\
 \midrule
-\textbf{Gurobi} & \emph{Fixed} on 22 October: academic license 2877481 (expires 2027-10-22), bound to the fixed-address adapter \f{eth1}. \\
+\textbf{Repositories} & SECQUOIA: public, default \f{main}; issues \siss{1}--\siss{13} and \siss{28} open. Original (private): 13 PRs and 10 issues still open, now duplicates. \\
+\textbf{Gurobi} & Fixed on 22 October: academic license on \f{eth1}, expires 2027-10-22. Still works after the 28 November restart. \\
+\textbf{Notebook} & On \f{main}; sections for open PRs are added as each merges. No long runs are active. \\
 \midrule
-\textbf{Results notebook} & \emph{Rebuilt} on 23 October from merged results only, on the local branch \f{notebook/results-v2} (not pushed). On 25 October, added expected best objective gap against measurement count for the tiny QAOA states; existing figures are unchanged. Sections for open PRs are added as each merges. \\
-\midrule
-\textbf{Long runs} & None active. \\
-Decomposition benchmark & The eight-thread run (14 October, 497 rows, all 27 slide cases) is checked and committed on \f{notebook/results-v2} as \f{results/decomposition\_large.csv}. \\
-\midrule
-\textbf{Backlog (only on request)} & \\
-1 & Follow-up fix for the merged \pr{24}: add the empty-cut probability and a warm-start-only baseline, report $P(\mathrm{opt})$ first, and disclose or drop the $\lambda$ feature. \\
-2 & Post the review findings on each open PR (needs your approval). \\
-3 & Cap \f{partition\_to\_fit} when no partition fits. \\
-4 & LP line, led by the user (decided 23 October): take over \pr{25}'s branch, then study why the LP is exact on these instances, where it breaks, and LP-seeded QAOA. \\
-5 & Deferred: implementing arXiv 2610.10772. (Benders, \iss{15}, is now in \pr{27}.) \\
+\textbf{Backlog} & Only on request. \\
+1 & \siss{11}: follow-up to the original \pr{24}: empty-cut probability, a warm-start-only baseline, $P(\mathrm{opt})$ first, and disclose or drop the $\lambda$ feature. \\
+2 & Post the review findings on the open PRs (needs your approval). \\
+3 & \siss{12}: cap \f{partition\_to\_fit} when no partition fits. \\
+4 & LP line, led by the user: take over \spr{15}'s branch, then \siss{13} (why the LP is exact here, where it breaks, LP-seeded QAOA). \\
+5 & Deferred: arXiv 2610.10772. (Benders is in \spr{17}.) \\
 \midrule
 \textbf{Needs you} & \\
-& Review the rebuilt notebook; then push \f{notebook/results-v2} and open a PR, or ask for changes. \\
-& \pr{26}: confirm the MIT license with Hanjing Xu, who wrote most of the original code. \\
+& The paper's abstract leads with the warm start's energy score and does not mention its empty-plan probability. \\
+& \f{paper/Shared.tex}: confirm the author email addresses. \\
+& The repository is public: confirm this is intended, given the draft paper, the missing license and \spr{26}'s restricted EMA data. \\
+& Archive the original repository, or close its duplicate PRs and issues. \\
+& \spr{16}: confirm the MIT license with Hanjing Xu, who wrote most of the original code. \\
 & Drop the two old stashes (\f{git stash drop}, twice); I was not allowed to. \\
-& Decide whether to commit the IBM hardware results and this log to the repository. \\
+& Decide whether to commit the IBM hardware results. \\
 \bottomrule
-\end{tabularx}
+\end{tabularx}\par}
 
 % ---------------------------------------------------------------------------
 \section*{Entries}
+
+
+\entry{29 Nov 2026}{Cleanup after \spr{14}}
+\field{Request}The user asked for one cleanup PR with the follow-ups found
+while reviewing \spr{14}.
+
+\field{Change}Commit \f{35f5fe2} on \f{cleanup/after-pr14}:
+\begin{itemize}
+\item \f{results/qaoa\_sample\_quality.csv} regenerated from a clean
+checkout of \f{main} (\f{56d9ab2}). Only its repo-commit line changes (it
+named \f{68b3286-dirty}); all 288 data rows are identical. A new test
+checks that the header names a clean commit.
+\item CI's \f{qaoa} job also runs \f{tests/test\_qaoa\_sample\_quality.py},
+so its Qiskit re-simulation test now runs in CI (every CI job skipped it
+before).
+\item Removed \f{paper/overleaf.zip}, a 2\,MB copy of \f{paper/} (every
+file identical); Overleaf can take the directory itself.
+\item \raggedright Removed 13 old figures that nothing in the repository
+draws or references: \f{energy\_gap},\f{flow\_curve\_empty\_window},
+\f{gurobi\_trajectory}, \f{lambda\_windows}, \f{performance\_distribution},
+\f{qaoa\_depth}, \f{qaoa\_transfer}, \f{ratio\_by\_family},
+\f{raw\_sa\_feasibility}, \f{slide\_check}, \f{time\_vs\_quality} and
+\f{transfer\_objective\_gap} (PNG and PDF). The V1 slides embed only
+current notebook figures.
+\item \f{paper/README.md} says the decomposition run is finished and in
+\f{results/} and the notebook, though not yet in the paper.
+\end{itemize}
+In this log, the Gurobi license number and host ID are removed (they
+remain in the Git history), and page~1 now uses SECQUOIA's numbering.
+
+\field{Not changed}The paper's abstract and author emails, which need the
+user's decision (page~1).
+
+\field{Verification}Full suite: 286 passed, 9 skipped (the transfer
+backends are not installed here; CI's \f{transfer} job runs them). The new
+test fails on the old CSV. This PDF rebuilt.
+
+
+\entry{29 Nov 2026}{\spr{14} reviewed and merged}
+\field{Request}Review and merge \spr{14}.
+
+\field{Review}At head \f{20a13b3}: 285 tests passed and 9 skipped locally;
+the CI logs show the new tests ran rather than skipped. The sampling-quality
+CSV, regenerated from a clean checkout, has identical data. Re-running the
+notebook redrew all nine figures byte for byte. This log, the research notes
+and the paper rebuilt to the same text as their committed PDFs. No
+passwords, tokens or license keys; this log named the Gurobi license number
+and host ID (removed in the entry above).
+
+\field{Merge}Merge commit \f{56d9ab2} on \f{main}; \f{main}'s CI
+(\f{pytest}, \f{qaoa}, \f{transfer}) passed afterwards. Nobody else
+reviewed it: there are no GitHub reviews, and \f{main} has no branch
+protection.
+
+\field{Local}\f{notebook/results-v2} moved to the merged head
+(\f{20a13b3}); no files changed.
 
 
 \entry{26 Oct 2026}{Copy the project to SECQUOIA}
@@ -471,9 +537,9 @@ prevents this, and the script waits for udev before setting the address.
 The adapter has no IP address and does not affect networking.
 
 \field{License}Installed Gurobi's license tools 13.0.3 in
-\f{\textasciitilde/.local/bin}. Activated the new key against \f{eth1}
-(host ID \f{47524201}): license 2877481, academic, expires 2027-10-22. The
-old file is kept as \f{\textasciitilde/gurobi.lic.bak-20261022}.
+\f{\textasciitilde/.local/bin}. Activated the new key against \f{eth1}:
+academic license, expires 2027-10-22. The old file is kept as
+\f{\textasciitilde/gurobi.lic.bak-20261022}.
 
 \field{Verification}A 3000-variable model, above the trial license's
 2000-variable limit, solves. The two tests that need a full license,
