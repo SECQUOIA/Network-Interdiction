@@ -39,17 +39,19 @@ heuristic budget allocation, QAOA normalization, nearest-donor/GAT transfer,
 and the regularized warm start. It reports the completed 60-row statevector
 comparison and the paired subset of the 99-row MPS experiment.
 
-The decomposition benchmark is still incomplete at the data cutoff, so the
-paper includes its protocol and labels the results as pending. It does not
-combine the archived partial run with the fresh eight-thread Gurobi run.
+The decomposition benchmark was incomplete at the data cutoff, so the
+paper includes its protocol and labels the results as pending. The finished
+eight-thread Gurobi run is now in `results/decomposition_large.csv` and in
+section 5 of `notebooks/analysis.ipynb`, but not yet in the paper. The
+archived partial run stays separate, under `logs/`.
 Partitioning and contraction remain serial NetworkX operations. It does not
 infer hardware performance from simulator results. The statevector test set
 has budget one, where greedy is exact. The MPS cohort is also solved by
 greedy, and its bond cap has not received a convergence study.
 
-Before a submission, finish the decomposition comparison and add harder
-instances, multiple splits/seeds, warm-product-state ablations, and complete
-runtime accounting. The bibliography is a starting set of primary sources,
+Before a submission, add the decomposition results, harder instances,
+multiple splits/seeds, warm-product-state ablations, and complete runtime
+accounting. The bibliography is a starting set of primary sources,
 not a completed systematic literature review.
 
 ## Writing style

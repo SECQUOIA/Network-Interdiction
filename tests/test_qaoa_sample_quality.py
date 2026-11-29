@@ -112,6 +112,13 @@ def test_zero_optimum_is_not_given_a_relative_gap():
         qs.plan_gaps(SimpleNamespace(opt_nip=0))
 
 
+def test_header_names_a_clean_commit():
+    path = qs.REPO / 'results' / 'qaoa_sample_quality.csv'
+    commit = [line for line in path.read_text().splitlines()
+              if line.startswith('# repo commit:')]
+    assert len(commit) == 1 and not commit[0].endswith('-dirty')
+
+
 def test_saved_grid_covers_each_case_and_depth_once(quality):
     stored = pandas.read_csv(qo.TINY_CSV, comment='#')
     expected = {(r.instance, r.B, r.reps, count)
