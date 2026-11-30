@@ -325,3 +325,46 @@ def test_benchmark_passes_its_threads_and_time_limit_to_the_lagrangian(
     assert calls == [{'time_limit': 7.5, 'threads': 3}]
     assert ('3 threads, lambda interval [0,maxflow], 7.5 s limit per case'
             in out.read_text())
+
+
+def _lp_with_bound(lower_bound, flow):
+    """Stand-in LP baseline reporting a chosen bound and feasible flow."""
+    return lambda *args: {'lower_bound': lower_bound,
+                          'lp_objective': lower_bound, 'flow': flow,
+                          'lp_time_sec': 0.0, 'repair_time_sec': 0.0}
+
+
+def test_bound_exceeds_ignores_rounding_but_not_real_conflicts():
+    assert not cb.bound_exceeds(5, 4)
+    assert not cb.bound_exceeds(5, 5 * (1 + 1e-12))
+    assert cb.bound_exceeds(5, 5.001)
+
+
+def test_result_below_the_bound_is_flagged_instead_of_raising(monkeypatch):
+    # tiny_a with B=1: greedy reaches flow 5, so a bound of 6 contradicts
+    # it, while the stand-in LP's flow of 7 is consistent with that bound.
+    monkeypatch.setattr(cb, 'lp_round_repair', _lp_with_bound(6.0, 7.0))
+    with pytest.warns(RuntimeWarning, match='Greedy'):
+        row = rb.run_case(str(ROOT / 'testcases/tiny_a.flow'), 1, 'auto',
+                          'brute', [], baselines=['greedy', 'lp'])
+    assert row['Greedy'] == 5
+    assert row['Bound_conflicts'] == 'Greedy'
+    assert row['Greedy_gap'] == ''
+    assert row['LP_Round_Repair_gap'] == pytest.approx(1 / 7)
+
+
+def test_bound_conflict_in_one_case_does_not_end_a_multi_case_run(
+        monkeypatch, tmp_path):
+    monkeypatch.setattr(cb, 'lp_round_repair', _lp_with_bound(1000.0, 2000.0))
+    out = tmp_path / 'conflicts.csv'
+    cases = [str(ROOT / f'testcases/{name}.flow') + ':1:auto'
+             for name in ('tiny_a', 'tiny_b')]
+    with pytest.warns(RuntimeWarning, match='Bound_conflicts'):
+        assert rb.main(['--exact', 'brute', '--solvers', 'none',
+                        '--baselines', 'greedy,lp', '--case', cases[0],
+                        '--case', cases[1], '--out', str(out)]) == 0
+    frame = pandas.read_csv(out, comment='#')
+    assert list(frame.Bound_conflicts) == ['Greedy', 'Greedy']
+    assert frame.Greedy_gap.isna().all()
+    assert frame.LP_Round_Repair_gap.tolist() == pytest.approx([0.5, 0.5])
+    assert '# Bound_conflicts:' in out.read_text()

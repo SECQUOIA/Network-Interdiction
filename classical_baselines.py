@@ -118,6 +118,16 @@ def lp_round_repair(graph, source, sink, budget):
     }
 
 
+def bound_exceeds(feasible_flow, lower_bound):
+    """True when a lower bound is materially above a feasible flow.
+
+    That contradicts the bound: a solver tolerance or a bug. Differences
+    within 1e-10 relative (1e-12 absolute) are treated as rounding.
+    """
+    return lower_bound > feasible_flow and not math.isclose(
+        lower_bound, feasible_flow, rel_tol=1e-10, abs_tol=1e-12)
+
+
 def relative_gap(feasible_flow, lower_bound):
     """Upper bound on relative suboptimality (F-L)/F for minimization.
 
@@ -127,7 +137,6 @@ def relative_gap(feasible_flow, lower_bound):
     if (not math.isfinite(feasible_flow) or not math.isfinite(lower_bound)
             or min(feasible_flow, lower_bound) < 0):
         raise ValueError('flow and lower bound must be finite and nonnegative')
-    if lower_bound > feasible_flow and not math.isclose(
-            lower_bound, feasible_flow, rel_tol=1e-10, abs_tol=1e-12):
+    if bound_exceeds(feasible_flow, lower_bound):
         raise ValueError('lower bound exceeds the feasible flow')
     return max(0.0, (feasible_flow - lower_bound) / feasible_flow) if feasible_flow else 0.0

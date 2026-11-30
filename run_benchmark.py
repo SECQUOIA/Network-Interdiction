@@ -84,7 +84,9 @@ keeping the bounds and incumbents found so far. LP_lower_bound and
 Lagrangian_lower_bound are lower bounds on surviving flow; Lower_bound is
 their maximum. Every available feasible result F gets an optional *_gap
 column (F-Lower_bound)/F (zero flow has gap zero). Missing results stay
-empty. LP_Round_Repair and Lagrangian_Feasible are feasible flows, not
+empty. A result materially below Lower_bound contradicts the bound; it is
+named in Bound_conflicts, gets no gap, and the run continues with a
+warning. LP_Round_Repair and Lagrangian_Feasible are feasible flows, not
 bounds. The LP and Lagrangian times include construction; LP repair is
 timed separately. See README for the formulations and numerical contracts.
 
@@ -131,6 +133,7 @@ import math
 import subprocess
 import sys
 import time
+import warnings
 
 import dimod
 import networkx as nx
@@ -178,7 +181,7 @@ TRAJECTORY_COLUMN = 'Gurobi_trajectory'
 FLOW_COLUMNS = [col for cols in SOLVER_COLUMNS.values() for col in cols[:2]] \
     + list(BASELINE_COLUMNS.values())
 BOUND_COLUMNS = ['LP_lower_bound', 'LP_objective', 'Lagrangian_lower_bound',
-                 'Lower_bound', 'Lagrangian_iterations'] \
+                 'Lower_bound', 'Bound_conflicts', 'Lagrangian_iterations'] \
     + [col + '_gap' for col in FLOW_COLUMNS]
 
 CSV_COLUMNS = CSV_COLUMNS[:-1] + list(BASELINE_COLUMNS.values()) + \
@@ -501,9 +504,23 @@ def run_case(instance, B, curr_λ, exact_backend, solvers,
         bounds.append(result['lower_bound'])
     if bounds:
         row['Lower_bound'] = max(bounds)
+        conflicts = []
         for column in FLOW_COLUMNS:
-            if row[column] != '':
-                row[column + '_gap'] = cb.relative_gap(row[column], row['Lower_bound'])
+            if row[column] == '':
+                continue
+            # A feasible flow below a lower bound means a solver tolerance
+            # or a bug. Flag it in this row rather than end the whole run.
+            if cb.bound_exceeds(row[column], row['Lower_bound']):
+                conflicts.append(column)
+            else:
+                row[column + '_gap'] = cb.relative_gap(row[column],
+                                                       row['Lower_bound'])
+        if conflicts:
+            row['Bound_conflicts'] = ';'.join(conflicts)
+            warnings.warn(
+                f"{instance} B={B}: Lower_bound {row['Lower_bound']} is above "
+                f"the feasible flow of {', '.join(conflicts)}; see "
+                "Bound_conflicts", RuntimeWarning)
 
     return row
 
@@ -614,6 +631,8 @@ def provenance_lines(args, solvers, baselines, rows=()):
     if 'lp' in baselines or 'lagrangian' in baselines:
         lines.append("*_gap = (feasible surviving flow - Lower_bound) / feasible "
                      "surviving flow; zero flow has gap 0; unrun/infeasible results are empty")
+        lines.append("Bound_conflicts: results whose feasible flow is below "
+                     "Lower_bound (beyond 1e-10 relative); they get no gap")
     if any(case[2] == 'auto' for case in args.cases):
         lines.append(
             "lambda = auto: the midpoint of the exact window "

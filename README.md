@@ -413,9 +413,12 @@ When either bound pass runs, `Lower_bound` is the largest available lower
 bound. Each available feasible SA, QA or baseline result `F` gets a `_gap`
 column `(F-Lower_bound)/F`, an upper bound on relative suboptimality for this
 minimization problem. Zero flow has gap zero; unrun or infeasible results
-remain empty. These are gaps in **surviving flow**, not the flow-reduction
-ratios plotted elsewhere. Benders and the complete per-family comparison
-remain separate work under #15.
+remain empty. A feasible result more than a rounding error below `Lower_bound`
+would contradict the bound, which points to a solver tolerance or a bug.
+Instead of stopping the run, the row names it in `Bound_conflicts`, leaves
+its gap empty, and a warning is printed. These are gaps in **surviving
+flow**, not the flow-reduction ratios plotted elsewhere. Benders and the
+complete per-family comparison remain separate work under #15.
 
 A real run needs the licensed tools:
 
