@@ -1,8 +1,10 @@
 """Independent cut enumeration and real HiGHS/Gurobi baseline checks."""
+import argparse
 import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import gurobipy
 import networkx as nx
 import numpy as np
 import pandas
@@ -213,3 +215,113 @@ def test_lagrangian_csv_serializes_iteration_bounds():
 def test_negative_lagrangian_multiplier_is_rejected():
     with pytest.raises(ValueError, match='nonnegative'):
         ni.solve_nip_gurobi_relaxation(nx.DiGraph(), 0, 1, 0, -1, 2)
+
+
+def _record_lagrangian_solves(monkeypatch, zero_limit=None):
+    """Real Gurobi models that log Threads and TimeLimit as optimize() sees
+    them. zero_limit names a limit (TimeLimit, WorkLimit) then set to 0, so
+    every solve stops at once with that limit's status."""
+    observed = []
+
+    class Recording(gurobipy.Model):
+        def optimize(self, *args, **kwargs):
+            observed.append((self.Params.Threads, self.Params.TimeLimit))
+            if zero_limit:
+                self.setParam(zero_limit, 0)
+            return super().optimize(*args, **kwargs)
+
+    monkeypatch.setattr(ni, 'Model', Recording)
+    return observed
+
+
+def test_lagrangian_solve_cut_off_by_the_time_limit_ends_the_search_cleanly(
+        monkeypatch):
+    require_gurobi()
+    observed = _record_lagrangian_solves(monkeypatch, zero_limit='TimeLimit')
+    graph, source, sink = ni.read_flow_file(ROOT / 'testcases/tiny_a.flow')
+    result = ni.solve_nip_gurobi_relaxation(graph, source, sink, 1, 0, 15,
+                                           time_limit=30)
+    # Gurobi stops before its root bound (ObjBound = -inf) and with no
+    # incumbent. That is recorded and the search stops; nothing raises.
+    assert len(observed) == 1 and 0 < observed[0][1] <= 30
+    assert result['time_limited']
+    assert result['iterations'] == [{
+        'lambda': 7.5, 'status': 'TIME_LIMIT', 'lower_bound': None,
+        'objective': None, 'num_interdicted': None, 'surviving_flow': None}]
+    assert result['lower_bound'] == 0
+    assert result['feasible_flow'] is None
+    assert result['interdicted_edges'] == []
+    json.dumps(result['iterations'], allow_nan=False)
+
+
+def test_lagrangian_stop_for_any_other_reason_is_not_reported_as_a_bound(
+        monkeypatch):
+    require_gurobi()
+    _record_lagrangian_solves(monkeypatch, zero_limit='WorkLimit')
+    graph, source, sink = ni.read_flow_file(ROOT / 'testcases/tiny_a.flow')
+    with pytest.raises(RuntimeError, match='optimality'):
+        ni.solve_nip_gurobi_relaxation(graph, source, sink, 1, 0, 15,
+                                       time_limit=30)
+
+
+def test_lagrangian_solves_share_one_time_budget(monkeypatch):
+    require_gurobi()
+    observed = _record_lagrangian_solves(monkeypatch)
+    ticks = iter(range(100))  # each clock read advances one second
+    clock = SimpleNamespace(perf_counter=lambda: float(next(ticks)))
+    monkeypatch.setattr(ni, 'time', clock)
+    graph, source, sink = ni.read_flow_file(ROOT / 'testcases/tiny_a.flow')
+    result = ni.solve_nip_gurobi_relaxation(graph, source, sink, 1, 0, 15,
+                                           time_limit=2.5)
+    # Deadline 0 + 2.5: the first solve starts at 1 s, the second at 2 s,
+    # and at 3 s nothing is left, so the search stops after two solves.
+    assert [limit for _, limit in observed] == [1.5, 0.5]
+    assert result['time_limited']
+    assert [item['status'] for item in result['iterations']] == ['OPTIMAL'] * 2
+    assert 0 <= result['lower_bound'] <= 5 + 1e-8
+
+
+def test_lagrangian_uses_the_requested_threads_and_no_default_limit(
+        monkeypatch):
+    require_gurobi()
+    observed = _record_lagrangian_solves(monkeypatch)
+    graph, source, sink = ni.read_flow_file(ROOT / 'testcases/tiny_a.flow')
+    result = ni.solve_nip_gurobi_relaxation(graph, source, sink, 1, 0, 15,
+                                           max_iterations=2, threads=2)
+    assert observed == [(2, float('inf'))] * 2
+    assert not result['time_limited']
+
+
+@pytest.mark.parametrize('limit', [0, -1, float('nan'), float('inf')])
+def test_lagrangian_time_limit_must_be_positive_and_finite(limit):
+    with pytest.raises(ValueError, match='time_limit'):
+        ni.solve_nip_gurobi_relaxation(nx.DiGraph(), 0, 1, 0, 0, 2,
+                                       time_limit=limit)
+
+
+@pytest.mark.parametrize('spec', ['0', '-2', 'inf', 'nan', 'soon'])
+def test_cli_refuses_a_time_limit_that_is_not_a_positive_number(spec):
+    with pytest.raises(argparse.ArgumentTypeError, match='positive'):
+        rb.parse_time_limit(spec)
+
+
+def test_benchmark_passes_its_threads_and_time_limit_to_the_lagrangian(
+        monkeypatch, tmp_path):
+    calls = []
+
+    def search(*args, **kwargs):
+        calls.append(kwargs)
+        return {'lower_bound': 5.0, 'feasible_flow': 5.0,
+                'interdicted_edges': [(0, 1)], 'iterations': [],
+                'time_limited': True}
+
+    monkeypatch.setattr(ni, 'solve_nip_gurobi_relaxation', search)
+    out = tmp_path / 'lagrangian.csv'
+    assert rb.main(['--exact', 'brute', '--solvers', 'none',
+                    '--baselines', 'lagrangian', '--gurobi-threads', '3',
+                    '--lagrangian-time-limit', '7.5',
+                    '--case', str(ROOT / 'testcases/tiny_a.flow') + ':1:6',
+                    '--out', str(out)]) == 0
+    assert calls == [{'time_limit': 7.5, 'threads': 3}]
+    assert ('3 threads, lambda interval [0,maxflow], 7.5 s limit per case'
+            in out.read_text())

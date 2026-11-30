@@ -18,7 +18,8 @@ You'll also need:
   All production Gurobi models explicitly use eight threads by default,
   including exact references, penalty checks, Lagrangian solves, and pieces.
   The timed trajectory solver also defaults to eight; its
-  `--gurobi-threads` option can override that dedicated solve. Thread count
+  `--gurobi-threads` option can override that dedicated solve and the
+  Lagrangian baseline. Thread count
   is recorded in benchmark headers. Earlier saved timing results retain
   their original settings and must not be mixed with an eight-thread rerun.
   NetworkX partitioning, contraction, and max-flow calculations are separate
@@ -398,8 +399,14 @@ The search returns each iteration's multiplier, global solver lower bound,
 objective, cut count and surviving flow in `Lagrangian_iterations` (JSON).
 `Lagrangian_lower_bound` retains the best bound, subject to Gurobi's numerical
 tolerances; `Lagrangian_Feasible` retains only budget-feasible incumbents and
-is empty if none was found. The search uses eight threads and at most 100
-iterations; midpoint selection need not maximize the Lagrangian bound.
+is empty if none was found. The search uses `--gurobi-threads` threads
+(default 8) and at most 100 iterations; midpoint selection need not maximize
+the Lagrangian bound. Each case has a wall-time budget of
+`--lagrangian-time-limit` seconds (default 60): each solve gets only the time
+left, so the search ends shortly after the budget runs out. A solve cut off by
+the limit still contributes its global bound, which remains valid, and its
+incumbent if within budget; each iteration's `status` is `OPTIMAL` or
+`TIME_LIMIT`.
 `Lagrangian_time_sec` includes model construction and all iterations.
 
 When either bound pass runs, `Lower_bound` is the largest available lower
