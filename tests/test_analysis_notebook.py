@@ -26,7 +26,7 @@ SAMPLE_CSV = os.path.join(RESULTS, 'sample_results_sa.csv')
 SAVED_FIGURES = {'example_instances', 'problem_sizes', 'classical_gaps',
                  'time_vs_gap', 'qaoa_outcomes_depth', 'transfer_outcomes',
                  'mid_qaoa', 'decomposition', 'qaoa_sample_quality',
-                 'lp_bounds', 'budget_curves'}
+                 'lp_bounds', 'budget_curves', 'lp_gap'}
 
 
 def read(name):
@@ -526,6 +526,112 @@ def test_budget_curve_panels(namespace):
         np.testing.assert_allclose(rings[:, 1], curve.set_index('k').loc[budgets, 'flow'])
         np.testing.assert_allclose(ax.lines[0].get_ydata(), curve['envelope'])
 
+
+
+# ── networks where the LP falls short ───────────────────────────────────────
+WORDS = {2: 'twice', 5: 'five'}
+
+
+def lp_gap_cases():
+    cases = read('lp_gap_cases.csv')
+    cases['K'] = pandas.to_numeric(cases['instance'].str.extract(r'twowall_K(\d+)_')[0])
+    return cases
+
+
+def test_lp_gap_numbers_in_the_text(notebook_text):
+    import lp_gap_instances
+    cases = lp_gap_cases()
+    walls, existing = cases[cases['K'].notna()], cases[cases['K'].isna()]
+    opt = cases['Opt_NIP']
+    claims = []
+    sizes = sorted({K for K, _, _, _ in lp_gap_instances.CATALOG})
+    assert len(lp_gap_instances.SEEDS) == 3 and len(lp_gap_instances.MIDDLES) == 2
+    claims.append(f"covers {walls['instance'].nunique()} two-wall networks at every "
+                  f"budget from 1 to K: {WORDS[len(sizes)]} sizes from K = {sizes[0]} "
+                  f"to K = {sizes[-1]}, each with three seeds")
+    claims.append(f"It also has the {len(existing)} budgets of the existing networks "
+                  "where the LP falls short")
+    short = cases['LP_lower_bound'] < opt * (1 - 1e-9)
+    shortfall = 1 - cases['LP_lower_bound'] / opt.where(opt > 0)
+    worst = shortfall.idxmax()
+    claims.append(f"The LP bound lies below the optimum at {short.sum()} of the "
+                  f"{len(cases)} cases, by up to {shortfall.max():.1%} at "
+                  f"K = {cases.loc[worst, 'K']:.0f}")
+    below, at_k = walls[walls['B'] < walls['K']], walls[walls['B'] == walls['K']]
+
+    def optimal(part, column):
+        return int((part[column] == part['Opt_NIP']).sum())
+    claims.append(f"LP round + repair is optimal in {optimal(below, 'LP_Round_Repair')} "
+                  f"of the {len(below)} two-wall cases and greedy in "
+                  f"{optimal(below, 'Greedy')}")
+    assert optimal(at_k, 'LP_Round_Repair') == len(at_k)
+    claims.append(f"round + repair is optimal in all {len(at_k)} and greedy in only "
+                  f"{optimal(at_k, 'Greedy')}")
+    lagrangian = cases['Lagrangian_Feasible'] == opt
+    assert (lagrangian == cases['lambda'].notna()).all()
+    claims.append(f"The Lagrangian search's best plan is optimal in exactly the "
+                  f"{lagrangian.sum()} cases where the QUBO has a valid penalty λ")
+    misses = {column: len(existing) - optimal(existing, column)
+              for column in ('LP_Round_Repair', 'Greedy')}
+    assert len(set(misses.values())) == 1
+    claims.append(f"On the {len(existing)} budgets of the existing networks, LP round + "
+                  f"repair and greedy each miss the optimum "
+                  f"{WORDS[misses['Greedy']]}")
+    claims.append(f"Gurobi still solves every case in at most "
+                  f"{cases['Gurobi_time_sec'].max():.2f} s")
+    assert short[cases['lambda'].notna()].sum() == 0
+    for claim in claims:
+        assert claim in notebook_text, claim
+
+
+def test_lp_gap_summary_counts(namespace):
+    cases = lp_gap_cases()
+    table = namespace['lp_gap_table']
+    groups = [f'two-wall, K = {K}' for K in (2, 3, 4, 6, 10)] + ['existing networks']
+    assert list(table.index) == groups
+    for group, part in zip(groups, [cases[cases['K'] == K] for K in (2, 3, 4, 6, 10)]
+                           + [cases[cases['K'].isna()]]):
+        opt = part['Opt_NIP']
+        row = table.loc[group]
+        assert row['networks'] == part['instance'].nunique()
+        assert row['cases'] == len(part)
+        assert row['lp_short'] == (part['LP_lower_bound'] < opt * (1 - 1e-9)).sum()
+        assert row['worst_lp_short_pct'] == pytest.approx(
+            100 * (1 - part['LP_lower_bound'] / opt.where(opt > 0)).max())
+        for column, name in [('LP_Round_Repair', 'round_repair_optimal'),
+                             ('Lagrangian_Feasible', 'lagrangian_plan_optimal'),
+                             ('Greedy', 'greedy_optimal')]:
+            assert row[name] == (part[column] == opt).sum()
+        assert row['valid_lambda'] == part['lambda'].notna().sum()
+        assert row['slowest_gurobi_sec'] == pytest.approx(part['Gurobi_time_sec'].max())
+
+
+def test_lp_gap_panels(namespace):
+    """Left: one dot per two-wall case below K at (B/K, LP shortfall %), and a
+    median line per size. Right: one bar per plan and budget group, as long
+    as the share of cases where that plan is optimal."""
+    cases = lp_gap_cases()
+    walls = cases[cases['K'].notna()]
+    left, right = namespace['fig_lp_gap'].axes
+    sizes = sorted(walls['K'].unique())
+    assert len(left.collections) == len(left.lines) == len(sizes)
+    for dots, line, K in zip(left.collections, left.lines, sizes):
+        part = walls[(walls['K'] == K) & (walls['B'] < K)]
+        expected = np.column_stack([part['B'] / K,
+                                    100 * (1 - part['LP_lower_bound'] / part['Opt_NIP'])])
+        np.testing.assert_allclose(dots.get_offsets(), expected)
+        medians = pandas.Series(expected[:, 1]).groupby(expected[:, 0]).median()
+        np.testing.assert_allclose(line.get_xdata(), medians.index)
+        np.testing.assert_allclose(line.get_ydata(), medians.to_numpy())
+    bars = right.patches
+    groups = [walls[walls['B'] < walls['K']], walls[walls['B'] == walls['K']]]
+    columns = ['LP_Round_Repair', 'Lagrangian_Feasible', 'Greedy']
+    expected = [100 * (part[column] == part['Opt_NIP']).mean()
+                for part in groups for column in columns]
+    np.testing.assert_allclose([bar.get_width() for bar in bars], expected)
+    labels = [text.get_text() for text in right.texts]
+    assert labels == [f"{int((part[column] == part['Opt_NIP']).sum())} of {len(part)}"
+                      for part in groups for column in columns]
 
 # ── helpers kept from the earlier notebook ──────────────────────────────────
 def test_head_to_head_counts_match_the_csv(legacy_tables, raw):

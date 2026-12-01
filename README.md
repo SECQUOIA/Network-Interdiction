@@ -353,7 +353,11 @@ one, as in the quantum-preconditioning notebook). Its sections:
    of each network's flow-versus-budget curve
    ([results/budget_curves.csv](results/budget_curves.csv), from
    [budget_curves.py](budget_curves.py), whose docstring gives the
-   argument).
+   argument), and two-wall networks where the LP falls short
+   ([results/lp_gap_cases.csv](results/lp_gap_cases.csv) on the 30 networks
+   in [testcases/lp_gap/](testcases/lp_gap/), from
+   [lp_gap_instances.py](lp_gap_instances.py), whose docstring gives the
+   commands).
 
 The figures are drawn by [results_plots.py](results_plots.py) and saved to
 [figures/](figures/). They carry no titles; the notebook text states each
