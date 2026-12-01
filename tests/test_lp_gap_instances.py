@@ -13,9 +13,20 @@ import lp_gap_instances as lg
 import network_interdiction as ni
 import run_benchmark as rb
 from test_gurobi_trajectory import require_gurobi
+from test_lambda_window import require_unrestricted_gurobi
 
 ROOT = Path(__file__).resolve().parents[1]
 RESULTS = ROOT / 'results' / 'lp_gap_cases.csv'
+# Two-wall MILPs up to K = 6 (at most 200 variables) fit the size-limited
+# license pip installs, as in CI; larger ones need a full license.
+LARGEST_K_FOR_PIP_LICENSE = 6
+
+
+def require_gurobi_for(K):
+    if K <= LARGEST_K_FOR_PIP_LICENSE:
+        require_gurobi()
+    else:
+        require_unrestricted_gurobi()
 
 
 def read(path):
@@ -58,7 +69,7 @@ def test_uniform_two_wall_lp_bound_is_the_chord_to_zero(K):
 @pytest.mark.parametrize('K', range(4, 9))
 def test_uniform_two_wall_optimum_is_k_plus_one_over_two_times_the_lp(K):
     """Gurobi confirms the closed form beyond what enumeration can reach."""
-    require_gurobi()
+    require_gurobi_for(K)
     N = 2 * K
     graph, source, sink = lg.two_wall(K, N)
     with contextlib.redirect_stdout(io.StringIO()):
@@ -172,11 +183,14 @@ def test_small_optima_match_enumeration(results):
         assert rb.brute_force_nip_optimum(graph, source, sink, row.B)[0] == row.Opt_NIP
 
 
-def test_two_wall_optima_match_a_fresh_gurobi_solve(results):
-    require_gurobi()
-    for row in results.itertuples():
-        if not row.instance.startswith(lg.LP_GAP_DIR):
-            continue
+@pytest.mark.parametrize('smallest, largest, cases', [(2, 6, 90), (10, 10, 60)],
+                         ids=['K <= 6', 'K = 10'])
+def test_two_wall_optima_match_a_fresh_gurobi_solve(results, smallest, largest, cases):
+    require_gurobi_for(largest)
+    K = pandas.to_numeric(results['instance'].str.extract(r'twowall_K(\d+)_')[0])
+    rows = results[K.between(smallest, largest)]
+    assert len(rows) == cases
+    for row in rows.itertuples():
         graph, source, sink = ni.read_flow_file(ROOT / row.instance)
         with contextlib.redirect_stdout(io.StringIO()):
             _, plan = ni.solve_nip_gurobi(graph, source, sink, row.B)
