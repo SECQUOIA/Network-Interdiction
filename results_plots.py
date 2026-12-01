@@ -30,13 +30,14 @@ import pandas as pd
 from matplotlib.colors import BoundaryNorm, ListedColormap
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
+from matplotlib.ticker import MaxNLocator
 
 import network_interdiction as ni
 import utils
-from utils import (C_ALERT, C_GREEDY, C_GUROBI, C_RANDOM, C_REFERENCE, C_SA,
-                   FAMILY_MARKERS, FAMILY_ORDER, GRID_GREY, QAOA_DEPTH_COLORS,
-                   QAOA_INSTANCE_STYLE, QAOA_BUDGET_LINESTYLE, framed_legend,
-                   style_axes)
+from utils import (C_ACCENT_DARK, C_ALERT, C_GREEDY, C_GUROBI, C_RANDOM,
+                   C_REFERENCE, C_SA, FAMILY_MARKERS, FAMILY_ORDER, GRID_GREY,
+                   QAOA_DEPTH_COLORS, QAOA_INSTANCE_STYLE,
+                   QAOA_BUDGET_LINESTYLE, framed_legend, style_axes)
 
 REPO = Path(__file__).resolve().parent
 RESULTS = REPO / "results"
@@ -653,4 +654,76 @@ def plot_bound_plans(bounds: pd.DataFrame) -> plt.Figure:
                Line2D([], [], color="black", linewidth=2.6, label="median time")]
     framed_legend(fig, handles, ncol=3, y=0.0)
     fig.tight_layout(rect=(0, 0.08, 1, 1))
+    return fig
+
+
+def load_budget_curves() -> pd.DataFrame:
+    """
+    results/budget_curves.csv (from budget_curves.py): f(k) for every budget
+    from 0 to its first zero, its lower convex envelope, and each optimal
+    plan's wall as [u, v, capacity] arcs.
+    """
+    df = pd.read_csv(RESULTS / "budget_curves.csv", comment="#")
+    df["wall"] = df["wall"].map(json.loads)
+    return df
+
+
+def single_wall_networks(curves: pd.DataFrame) -> pd.Series:
+    """
+    Per network: whether one of its recorded walls is optimal at every
+    budget, i.e. its curve c(C) - (k largest capacities) equals f.
+    """
+    def one_wall(curve):
+        flows = list(curve["flow"])
+        for wall in curve["wall"]:
+            largest = sorted((capacity for _, _, capacity in wall), reverse=True)
+            if [sum(largest) - sum(largest[:k]) for k in range(len(flows))] == flows:
+                return True
+        return False
+    return curves.groupby("instance", sort=False).apply(one_wall)
+
+
+def plot_budget_curves(curves: pd.DataFrame, bounds: pd.DataFrame) -> plt.Figure:
+    """
+    One panel per large network: f(k) against k, filled where it lies on
+    its lower convex envelope (the LP bound) and hollow where it lies above,
+    with rings at the budgets among the 50 cases.
+    """
+    large = [instance for instance in dict.fromkeys(curves["instance"])
+             if not instance.startswith("testcases/mid/")]
+    fig, axes = plt.subplots(3, 3, figsize=(13.5, 10.5))
+    for ax, instance in zip(axes.flat, large):
+        curve = curves[curves["instance"] == instance]
+        on, off = curve[curve["on_envelope"]], curve[~curve["on_envelope"]]
+        ax.plot(curve["k"], curve["envelope"], color=C_REFERENCE, linewidth=1.6,
+                zorder=1)
+        ax.scatter(on["k"], on["flow"], s=30, color=C_GUROBI, zorder=3)
+        ax.scatter(off["k"], off["flow"], s=64, facecolor="white",
+                   edgecolor=C_ALERT, linewidth=1.8, zorder=4)
+        budgets = bounds.loc[bounds["instance"] == instance, "B"]
+        flows = curve.set_index("k")["flow"]
+        ax.scatter(budgets, flows.reindex(budgets.to_numpy()), s=170,
+                   facecolor="none", edgecolor=C_ACCENT_DARK, linewidth=1.5,
+                   zorder=2)
+        ax.text(0.96, 0.94, short_name(instance), transform=ax.transAxes,
+                ha="right", va="top", fontsize=11)
+        ax.set_ylim(0, None)
+        ax.xaxis.set_major_locator(MaxNLocator(integer=True))
+        style_axes(ax)
+    for ax in axes[-1]:
+        ax.set_xlabel("arcs cut, k")
+    for ax in axes[:, 0]:
+        ax.set_ylabel("best surviving flow f(k)")
+    handles = [Line2D([], [], linestyle="", marker="o", color=C_GUROBI,
+                      markersize=7, label="f(k) on its envelope"),
+               Line2D([], [], linestyle="", marker="o", markerfacecolor="white",
+                      markeredgecolor=C_ALERT, markeredgewidth=1.8, markersize=8,
+                      label="f(k) above its envelope (LP falls short)"),
+               Line2D([], [], color=C_REFERENCE, linewidth=1.6,
+                      label="lower convex envelope = LP bound"),
+               Line2D([], [], linestyle="", marker="o", markerfacecolor="none",
+                      markeredgecolor=C_ACCENT_DARK, markeredgewidth=1.5,
+                      markersize=12, label="budget among the 50 cases")]
+    framed_legend(fig, handles, ncol=2, y=0.0)
+    fig.tight_layout(rect=(0, 0.055, 1, 1))
     return fig

@@ -26,7 +26,7 @@ SAMPLE_CSV = os.path.join(RESULTS, 'sample_results_sa.csv')
 SAVED_FIGURES = {'example_instances', 'problem_sizes', 'classical_gaps',
                  'time_vs_gap', 'qaoa_outcomes_depth', 'transfer_outcomes',
                  'mid_qaoa', 'decomposition', 'qaoa_sample_quality',
-                 'lp_bounds'}
+                 'lp_bounds', 'budget_curves'}
 
 
 def read(name):
@@ -212,6 +212,32 @@ def test_numbers_in_the_text_match_the_data(notebook_text, raw):
     claims.append(f"jumps from {within}-arc plans straight to {beyond}-arc plans")
     claims.append(f"leaves flow {case['Lagrangian_Feasible']:.0f}, a "
                   f"{case['Lagrangian_Feasible'] / case['Opt_NIP'] - 1:.0%} gap")
+    import budget_curves
+    import network_interdiction
+    curves = read('budget_curves.csv')
+    curves['wall'] = curves['wall'].map(json.loads)
+    for row in bounds.itertuples():
+        envelope = curves[curves['instance'] == row.instance].set_index('k')['envelope']
+        assert row.LP_lower_bound == pytest.approx(envelope[row.B], rel=1e-9, abs=1e-9)
+    claims.append(f"At each of the {len(bounds)} cases the LP bound equals this envelope")
+    single = results_plots.single_wall_networks(curves)
+    sink_wall = 0
+    for instance, curve in curves.groupby('instance', sort=False):
+        graph, _, sink = network_interdiction.read_flow_file(instance)
+        capacities = [c for _, _, c in graph.in_edges(sink, data='weight')]
+        sink_wall += budget_curves.wall_curve(capacities, len(curve)) == list(curve['flow'])
+    claims.append(f"One wall is best at every budget in {single.sum()} of the "
+                  f"{len(single)} networks, in {sink_wall} of them the arcs into the sink")
+    off = curves[~curves['on_envelope']]
+    assert not off['instance'].str.startswith('testcases/mid/').any()
+    claims.append(f"In the other {len(single) - single.sum()} the best wall changes with "
+                  f"the budget, and in {off['instance'].nunique()} large networks that "
+                  f"lifts f above its envelope at {len(off)} budgets in total")
+    hits = bounds.merge(off, left_on=['instance', 'B'], right_on=['instance', 'k'])
+    assert len(hits) == 1
+    claims.append(f"{results_plots.short_name(hits['instance'].iloc[0])} at "
+                  f"B = {hits['B'].iloc[0]} is the only one of those budgets among the "
+                  f"{len(bounds)} cases")
     for claim in claims:
         assert claim in notebook_text, claim
 
@@ -478,6 +504,27 @@ def test_bound_plan_rows(namespace):
         assert (np.abs(np.concatenate([filled[:, 1], hollow[:, 1]]) - row) <= 0.2).all()
         assert ax.lines[row].get_xdata()[0] == pytest.approx(np.median(time))
         assert labels[row].endswith(f'optimal in {optimal.sum()} of {len(bounds)}')
+
+
+def test_budget_curve_panels(namespace):
+    """Each panel shows one large network's f(k), split by whether it lies
+    on its envelope, the envelope itself, and rings at the tested budgets."""
+    curves = read('budget_curves.csv')
+    bounds = read('classical_bounds.csv')
+    large = [i for i in dict.fromkeys(curves['instance'])
+             if not i.startswith('testcases/mid/')]
+    axes = namespace['fig_curves'].axes
+    assert len(axes) == len(large) == 9
+    for ax, instance in zip(axes, large):
+        curve = curves[curves['instance'] == instance]
+        on, off = curve[curve['on_envelope']], curve[~curve['on_envelope']]
+        filled, hollow, rings = (c.get_offsets() for c in ax.collections)
+        np.testing.assert_allclose(filled, on[['k', 'flow']].to_numpy())
+        np.testing.assert_allclose(hollow.reshape(-1, 2), off[['k', 'flow']].to_numpy())
+        budgets = bounds.loc[bounds['instance'] == instance, 'B'].to_numpy()
+        np.testing.assert_allclose(rings[:, 0], budgets)
+        np.testing.assert_allclose(rings[:, 1], curve.set_index('k').loc[budgets, 'flow'])
+        np.testing.assert_allclose(ax.lines[0].get_ydata(), curve['envelope'])
 
 
 # ── helpers kept from the earlier notebook ──────────────────────────────────
