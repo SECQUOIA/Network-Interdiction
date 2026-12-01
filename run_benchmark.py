@@ -76,6 +76,20 @@ pass that does not beat these on an instance contributed nothing measurable
 there. Both need no credentials. `random` is seeded (--seed) so a CSV is
 reproducible.
 
+Opt-in `lp` solves the continuous relaxation, rounds x >= 0.5, and applies
+the same repair. `lagrangian` runs the existing binary Gurobi multiplier
+search and retains its iteration bounds; it uses --gurobi-threads and a
+wall-time budget of --lagrangian-time-limit seconds (default 60) per case,
+keeping the bounds and incumbents found so far. LP_lower_bound and
+Lagrangian_lower_bound are lower bounds on surviving flow; Lower_bound is
+their maximum. Every available feasible result F gets an optional *_gap
+column (F-Lower_bound)/F (zero flow has gap zero). Missing results stay
+empty. A result materially below Lower_bound contradicts the bound; it is
+named in Bound_conflicts, gets no gap, and the run continues with a
+warning. LP_Round_Repair and Lagrangian_Feasible are feasible flows, not
+bounds. The LP and Lagrangian times include construction; LP repair is
+timed separately. See README for the formulations and numerical contracts.
+
 Choosing lambda (`auto`)
 ------------------------
 The budget term in nip_to_qubo() is linear, lambda * (sum(x) - B), so the
@@ -119,12 +133,14 @@ import math
 import subprocess
 import sys
 import time
+import warnings
 
 import dimod
 import networkx as nx
 import numpy as np
 
 import network_interdiction as ni
+import classical_baselines as cb
 
 # Every column network_interdiction_plot.py reads, in the order it reads them.
 PLOT_COLUMNS = [
@@ -153,17 +169,28 @@ SOLVER_COLUMNS = {
 BASELINE_COLUMNS = {
     'greedy': 'Greedy',
     'random': 'Random_Greedy',
+    'lp': 'LP_Round_Repair',
+    'lagrangian': 'Lagrangian_Feasible',
 }
 
 # Wall time per method, and Gurobi's incumbent trajectory (last: it is long).
 TIME_COLUMNS = ['Gurobi_time_sec', 'SA_time_sec', 'SA_repair_time_sec',
-                'Greedy_time_sec', 'Random_Greedy_time_sec']
+                'Greedy_time_sec', 'Random_Greedy_time_sec', 'LP_time_sec',
+                'LP_repair_time_sec', 'Lagrangian_time_sec']
 TRAJECTORY_COLUMN = 'Gurobi_trajectory'
+FLOW_COLUMNS = [col for cols in SOLVER_COLUMNS.values() for col in cols[:2]] \
+    + list(BASELINE_COLUMNS.values())
+BOUND_COLUMNS = ['LP_lower_bound', 'LP_objective', 'Lagrangian_lower_bound',
+                 'Lower_bound', 'Bound_conflicts', 'Lagrangian_iterations'] \
+    + [col + '_gap' for col in FLOW_COLUMNS]
 
 CSV_COLUMNS = CSV_COLUMNS[:-1] + list(BASELINE_COLUMNS.values()) + \
-    CSV_COLUMNS[-1:] + TIME_COLUMNS + [TRAJECTORY_COLUMN]
+    CSV_COLUMNS[-1:] + TIME_COLUMNS + BOUND_COLUMNS + [TRAJECTORY_COLUMN]
 
 DEFAULT_MAX_EXACT_VARS = 24
+
+# Wall-time budget, in seconds, for one case's whole Lagrangian search.
+DEFAULT_LAGRANGIAN_TIME_LIMIT = 60.0
 
 # Matches the 20 lowest-energy samples qubo_verify_parameters() decodes, so
 # the random baseline repairs as many starting points as the annealer pass.
@@ -373,7 +400,8 @@ def gurobi_trajectory(di_g, src_node, tgt_node, B, threads):
 
 def run_case(instance, B, curr_λ, exact_backend, solvers,
              max_exact_vars=DEFAULT_MAX_EXACT_VARS, baselines=(), rng=None,
-             sa_seed=None, gurobi_threads=ni.DEFAULT_GUROBI_THREADS):
+             sa_seed=None, gurobi_threads=ni.DEFAULT_GUROBI_THREADS,
+             lagrangian_time_limit=DEFAULT_LAGRANGIAN_TIME_LIMIT):
     """
     Compute one CSV row. `instance` is a path to a flow file; `curr_λ` is a
     float or 'auto' (pick it from the exact window, see the module
@@ -381,7 +409,10 @@ def run_case(instance, B, curr_λ, exact_backend, solvers,
     a numpy Generator for the random baseline (a fresh unseeded one if
     omitted). `sa_seed` seeds simulated annealing. With the gurobi backend
     the row also gets Gurobi's runtime and incumbent trajectory from a
-    dedicated solve on `gurobi_threads` threads.
+    dedicated solve on `gurobi_threads` threads. The `lagrangian` baseline
+    uses the same thread count and a wall-time budget of
+    `lagrangian_time_limit` seconds, keeping the bounds and incumbents found
+    so far.
     """
     di_g, src_node, tgt_node = ni.read_flow_file(instance)
 
@@ -451,6 +482,46 @@ def run_case(instance, B, curr_λ, exact_backend, solvers,
             rng if rng is not None else np.random.default_rng())
         row['Random_Greedy_time_sec'] = time.perf_counter() - start
 
+    bounds = []
+    if 'lp' in baselines:
+        result = cb.lp_round_repair(di_g, src_node, tgt_node, B)
+        row.update({'LP_Round_Repair': result['flow'],
+                    'LP_lower_bound': result['lower_bound'],
+                    'LP_objective': result['lp_objective'],
+                    'LP_time_sec': result['lp_time_sec'],
+                    'LP_repair_time_sec': result['repair_time_sec']})
+        bounds.append(result['lower_bound'])
+    if 'lagrangian' in baselines:
+        start = time.perf_counter()
+        result = ni.solve_nip_gurobi_relaxation(
+            di_g, src_node, tgt_node, B, 0, row['maxflow'],
+            time_limit=lagrangian_time_limit, threads=gurobi_threads)
+        row.update({'Lagrangian_lower_bound': result['lower_bound'],
+                    'Lagrangian_Feasible': (result['feasible_flow']
+                                           if result['feasible_flow'] is not None else ''),
+                    'Lagrangian_iterations': json.dumps(result['iterations']),
+                    'Lagrangian_time_sec': time.perf_counter() - start})
+        bounds.append(result['lower_bound'])
+    if bounds:
+        row['Lower_bound'] = max(bounds)
+        conflicts = []
+        for column in FLOW_COLUMNS:
+            if row[column] == '':
+                continue
+            # A feasible flow below a lower bound means a solver tolerance
+            # or a bug. Flag it in this row rather than end the whole run.
+            if cb.bound_exceeds(row[column], row['Lower_bound']):
+                conflicts.append(column)
+            else:
+                row[column + '_gap'] = cb.relative_gap(row[column],
+                                                       row['Lower_bound'])
+        if conflicts:
+            row['Bound_conflicts'] = ';'.join(conflicts)
+            warnings.warn(
+                f"{instance} B={B}: Lower_bound {row['Lower_bound']} is above "
+                f"the feasible flow of {', '.join(conflicts)}; see "
+                "Bound_conflicts", RuntimeWarning)
+
     return row
 
 
@@ -490,8 +561,20 @@ def parse_baselines(spec):
     for baseline in baselines:
         if baseline not in BASELINE_COLUMNS:
             raise argparse.ArgumentTypeError(
-                f"unknown baseline {baseline!r}, expected greedy and/or random")
+                f"unknown baseline {baseline!r}, expected one of "
+                f"{', '.join(BASELINE_COLUMNS)}")
     return baselines
+
+
+def parse_time_limit(spec):
+    try:
+        seconds = float(spec)
+    except ValueError:
+        seconds = float('nan')
+    if not (seconds > 0 and seconds != float('inf')):
+        raise argparse.ArgumentTypeError(
+            f"time limit must be a positive number of seconds, got {spec!r}")
+    return seconds
 
 
 def repo_commit():
@@ -536,6 +619,20 @@ def provenance_lines(args, solvers, baselines, rows=()):
         lines.append(f"simulated annealing seed: {args.seed}")
     if args.exact == 'gurobi':
         lines.append(f"Gurobi trajectory solve threads: {args.gurobi_threads}")
+    if 'lp' in baselines:
+        import scipy
+        lines.append(f"LP: scipy {scipy.__version__}, HiGHS continuous relaxation; "
+                     "round x >= 0.5 then greedy repair; exact-rational dual bound")
+    if 'lagrangian' in baselines:
+        lines.append(f"Lagrangian: binary Gurobi solves, "
+                     f"{args.gurobi_threads} threads, lambda interval [0,maxflow], "
+                     f"{args.lagrangian_time_limit:g} s limit per case; "
+                     "best global solver bound, subject to solver tolerances")
+    if 'lp' in baselines or 'lagrangian' in baselines:
+        lines.append("*_gap = (feasible surviving flow - Lower_bound) / feasible "
+                     "surviving flow; zero flow has gap 0; unrun/infeasible results are empty")
+        lines.append("Bound_conflicts: results whose feasible flow is below "
+                     "Lower_bound (beyond 1e-10 relative); they get no gap")
     if any(case[2] == 'auto' for case in args.cases):
         lines.append(
             "lambda = auto: the midpoint of the exact window "
@@ -584,8 +681,9 @@ def main(argv=None):
              '(default: sa)')
     parser.add_argument(
         '--baselines', type=parse_baselines, default='greedy,random',
-        metavar='greedy[,random]',
-        help="classical baselines to run: 'greedy', 'random', both, or "
+        metavar='greedy,random,lp,lagrangian',
+        help="comma-separated classical baselines: greedy, random, lp, "
+             "lagrangian (needs Gurobi), or "
              "'none' (default: greedy,random)")
     parser.add_argument(
         '--seed', type=int, default=0,
@@ -593,8 +691,15 @@ def main(argv=None):
              '(default: 0)')
     parser.add_argument(
         '--gurobi-threads', type=int, default=ni.DEFAULT_GUROBI_THREADS,
-        help="Threads for the timed Gurobi trajectory solve (default: 8; "
-             "0 = Gurobi's automatic setting). Exact-reference solves use 8.")
+        help="Threads for the timed Gurobi trajectory solve and the "
+             "lagrangian baseline (default: 8; 0 = Gurobi's automatic "
+             "setting). Exact-reference solves use 8.")
+    parser.add_argument(
+        '--lagrangian-time-limit', type=parse_time_limit,
+        default=DEFAULT_LAGRANGIAN_TIME_LIMIT, metavar='SECONDS',
+        help="wall-time limit for each case's lagrangian search; it keeps "
+             "the bounds and incumbents found so far "
+             f"(default: {DEFAULT_LAGRANGIAN_TIME_LIMIT:g})")
     parser.add_argument(
         '--max-exact-vars', type=int, default=DEFAULT_MAX_EXACT_VARS,
         help='refuse --exact brute past this many QUBO variables '
@@ -617,7 +722,8 @@ def main(argv=None):
         rows.append(run_case(instance, B, curr_λ, args.exact, solvers,
                              args.max_exact_vars, baselines, rng,
                              sa_seed=args.seed,
-                             gurobi_threads=args.gurobi_threads))
+                             gurobi_threads=args.gurobi_threads,
+                             lagrangian_time_limit=args.lagrangian_time_limit))
 
     write_csv(args.out, rows,
               provenance_lines(args, solvers, baselines, rows))
