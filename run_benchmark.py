@@ -80,15 +80,19 @@ Opt-in `lp` solves the continuous relaxation, rounds x >= 0.5, and applies
 the same repair. `lagrangian` runs the existing binary Gurobi multiplier
 search and retains its iteration bounds; it uses --gurobi-threads and a
 wall-time budget of --lagrangian-time-limit seconds (default 60) per case,
-keeping the bounds and incumbents found so far. LP_lower_bound and
-Lagrangian_lower_bound are lower bounds on surviving flow; Lower_bound is
-their maximum. Every available feasible result F gets an optional *_gap
-column (F-Lower_bound)/F (zero flow has gap zero). Missing results stay
-empty. A result materially below Lower_bound contradicts the bound; it is
-named in Bound_conflicts, gets no gap, and the run continues with a
-warning. LP_Round_Repair and Lagrangian_Feasible are feasible flows, not
-bounds. The LP and Lagrangian times include construction; LP repair is
-timed separately. See README for the formulations and numerical contracts.
+keeping the bounds and incumbents found so far; Lagrangian_time_limited is
+True when that budget ended the search. LP_lower_bound and
+Lagrangian_lower_bound are candidate lower bounds on surviving flow. Each is
+checked against Opt_NIP, maxflow and every feasible result in the row; a
+candidate materially above any of them is contradicted, named in
+Bound_conflicts as candidate>value, kept in its own column, and the run
+continues with a warning. Lower_bound is the largest candidate that passes
+(empty if none does). Every available feasible result F gets an optional
+*_gap column (F-Lower_bound)/F (zero flow has gap zero), so no gap rests on
+a contradicted bound. Missing results stay empty. LP_Round_Repair and
+Lagrangian_Feasible are feasible flows, not bounds. The LP and Lagrangian
+times include construction; LP repair is timed separately. See README for
+the formulations and numerical contracts.
 
 Choosing lambda (`auto`)
 ------------------------
@@ -181,8 +185,17 @@ TRAJECTORY_COLUMN = 'Gurobi_trajectory'
 FLOW_COLUMNS = [col for cols in SOLVER_COLUMNS.values() for col in cols[:2]] \
     + list(BASELINE_COLUMNS.values())
 BOUND_COLUMNS = ['LP_lower_bound', 'LP_objective', 'Lagrangian_lower_bound',
-                 'Lower_bound', 'Bound_conflicts', 'Lagrangian_iterations'] \
+                 'Lower_bound', 'Bound_conflicts', 'Lagrangian_iterations',
+                 'Lagrangian_time_limited'] \
     + [col + '_gap' for col in FLOW_COLUMNS]
+
+# Bound pass -> its candidate lower bound column, in the order they are run.
+BOUND_CANDIDATES = {'lp': 'LP_lower_bound',
+                    'lagrangian': 'Lagrangian_lower_bound'}
+
+# What a candidate bound must not exceed: the exact optimum, the uncut flow
+# (no cut is always feasible), and every feasible result in the row.
+BOUND_REFERENCES = ['Opt_NIP', 'maxflow'] + FLOW_COLUMNS
 
 CSV_COLUMNS = CSV_COLUMNS[:-1] + list(BASELINE_COLUMNS.values()) + \
     CSV_COLUMNS[-1:] + TIME_COLUMNS + BOUND_COLUMNS + [TRAJECTORY_COLUMN]
@@ -482,7 +495,6 @@ def run_case(instance, B, curr_λ, exact_backend, solvers,
             rng if rng is not None else np.random.default_rng())
         row['Random_Greedy_time_sec'] = time.perf_counter() - start
 
-    bounds = []
     if 'lp' in baselines:
         result = cb.lp_round_repair(di_g, src_node, tgt_node, B)
         row.update({'LP_Round_Repair': result['flow'],
@@ -490,7 +502,6 @@ def run_case(instance, B, curr_λ, exact_backend, solvers,
                     'LP_objective': result['lp_objective'],
                     'LP_time_sec': result['lp_time_sec'],
                     'LP_repair_time_sec': result['repair_time_sec']})
-        bounds.append(result['lower_bound'])
     if 'lagrangian' in baselines:
         start = time.perf_counter()
         result = ni.solve_nip_gurobi_relaxation(
@@ -500,29 +511,51 @@ def run_case(instance, B, curr_λ, exact_backend, solvers,
                     'Lagrangian_Feasible': (result['feasible_flow']
                                            if result['feasible_flow'] is not None else ''),
                     'Lagrangian_iterations': json.dumps(result['iterations']),
+                    'Lagrangian_time_limited': bool(result['time_limited']),
                     'Lagrangian_time_sec': time.perf_counter() - start})
-        bounds.append(result['lower_bound'])
-    if bounds:
-        row['Lower_bound'] = max(bounds)
-        conflicts = []
-        for column in FLOW_COLUMNS:
-            if row[column] == '':
-                continue
-            # A feasible flow below a lower bound means a solver tolerance
-            # or a bug. Flag it in this row rather than end the whole run.
-            if cb.bound_exceeds(row[column], row['Lower_bound']):
-                conflicts.append(column)
-            else:
-                row[column + '_gap'] = cb.relative_gap(row[column],
-                                                       row['Lower_bound'])
+
+    candidates = [BOUND_CANDIDATES[name] for name in BOUND_CANDIDATES
+                  if name in baselines]
+    if candidates:
+        lower_bound, conflicts = shared_lower_bound(row, candidates)
         if conflicts:
             row['Bound_conflicts'] = ';'.join(conflicts)
             warnings.warn(
-                f"{instance} B={B}: Lower_bound {row['Lower_bound']} is above "
-                f"the feasible flow of {', '.join(conflicts)}; see "
-                "Bound_conflicts", RuntimeWarning)
+                f"{instance} B={B}: {', '.join(conflicts)}; the contradicted "
+                "bounds set no gaps, see Bound_conflicts", RuntimeWarning)
+        if lower_bound is not None:
+            row['Lower_bound'] = lower_bound
+            for column in FLOW_COLUMNS:
+                if row[column] != '':
+                    row[column + '_gap'] = cb.relative_gap(row[column],
+                                                           lower_bound)
 
     return row
+
+
+def shared_lower_bound(row, candidates):
+    """
+    The largest candidate bound that no known value contradicts, and the
+    contradictions found.
+
+    Each candidate column in `candidates` is checked against every
+    available column of BOUND_REFERENCES: the exact optimum, the uncut flow
+    and each feasible result. A candidate materially above any of them is
+    wrong (a solver tolerance or a bug) and is reported as
+    'candidate>reference' for each value it exceeds. It keeps its own
+    column but cannot set Lower_bound or any gap, so no gap rests on a
+    contradicted bound. Returns (None, conflicts) when no candidate passes.
+    """
+    references = [col for col in BOUND_REFERENCES if row[col] != '']
+    passing, conflicts = [], []
+    for candidate in candidates:
+        bound = row[candidate]
+        exceeded = [ref for ref in references
+                    if cb.bound_exceeds(float(row[ref]), bound)]
+        conflicts += [f'{candidate}>{ref}' for ref in exceeded]
+        if not exceeded:
+            passing.append(bound)
+    return (max(passing) if passing else None), conflicts
 
 
 def parse_case(spec):
@@ -628,11 +661,15 @@ def provenance_lines(args, solvers, baselines, rows=()):
                      f"{args.gurobi_threads} threads, lambda interval [0,maxflow], "
                      f"{args.lagrangian_time_limit:g} s limit per case; "
                      "best global solver bound, subject to solver tolerances")
+        lines.append("Lagrangian_time_limited: True when the per-case limit "
+                     "ended the search, even if every recorded solve is OPTIMAL")
     if 'lp' in baselines or 'lagrangian' in baselines:
         lines.append("*_gap = (feasible surviving flow - Lower_bound) / feasible "
                      "surviving flow; zero flow has gap 0; unrun/infeasible results are empty")
-        lines.append("Bound_conflicts: results whose feasible flow is below "
-                     "Lower_bound (beyond 1e-10 relative); they get no gap")
+        lines.append("Bound_conflicts: candidate>value for each candidate bound "
+                     "above Opt_NIP, maxflow or a feasible flow (beyond 1e-10 "
+                     "relative); Lower_bound is the largest candidate that passes "
+                     "and alone sets the gaps")
     if any(case[2] == 'auto' for case in args.cases):
         lines.append(
             "lambda = auto: the midpoint of the exact window "

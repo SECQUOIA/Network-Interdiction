@@ -1,6 +1,7 @@
 """Independent cut enumeration and real HiGHS/Gurobi baseline checks."""
 import argparse
 import json
+import warnings
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -132,6 +133,7 @@ def test_lp_cli_records_bounds_gaps_and_plot_series(tmp_path):
             assert row[name + '_gap'] == pytest.approx((row[name] - 5) / row[name])
     assert pandas.isna(row['QA_NIP(advantage1)_gap'])
     assert pandas.isna(row['Lagrangian_lower_bound'])
+    assert pandas.isna(row['Lagrangian_time_limited'])
     assert 'exact-rational dual bound' in out.read_text()
     assert plot.available_baselines(frame) == ['LP-Round-Repair']
     assert plot.main(['--csv', str(out), '--outdir', str(tmp_path)]) == 0
@@ -210,6 +212,8 @@ def test_lagrangian_csv_serializes_iteration_bounds():
     assert row['Lower_bound'] == pytest.approx(5)
     assert row['Lagrangian_Feasible_gap'] == pytest.approx(0)
     assert json.loads(row['Lagrangian_iterations'])
+    assert row['Lagrangian_time_limited'] is False
+    assert row['Bound_conflicts'] == ''
 
 
 def test_negative_lagrangian_multiplier_is_rejected():
@@ -272,13 +276,58 @@ def test_lagrangian_solves_share_one_time_budget(monkeypatch):
     monkeypatch.setattr(ni, 'time', clock)
     graph, source, sink = ni.read_flow_file(ROOT / 'testcases/tiny_a.flow')
     result = ni.solve_nip_gurobi_relaxation(graph, source, sink, 1, 0, 15,
-                                           time_limit=2.5)
-    # Deadline 0 + 2.5: the first solve starts at 1 s, the second at 2 s,
-    # and at 3 s nothing is left, so the search stops after two solves.
-    assert [limit for _, limit in observed] == [1.5, 0.5]
+                                           time_limit=4.5)
+    # Deadline 0 + 4.5. Each iteration reads the clock before building its
+    # model (1 s, then 3 s) and again just before solving (2 s, then 4 s),
+    # so the solves get 2.5 s and 0.5 s. At 5 s nothing is left.
+    assert [limit for _, limit in observed] == [2.5, 0.5]
     assert result['time_limited']
     assert [item['status'] for item in result['iterations']] == ['OPTIMAL'] * 2
     assert 0 <= result['lower_bound'] <= 5 + 1e-8
+
+
+def _slow_model_construction(monkeypatch, seconds):
+    """A clock that stands still except while a model is built, which takes
+    `seconds`. Returns the clock's one-element list."""
+    now = [0.0]
+    monkeypatch.setattr(ni, 'time', SimpleNamespace(perf_counter=lambda: now[0]))
+    build = ni._gurobi_model
+
+    def slow_build():
+        now[0] += seconds
+        return build()
+
+    monkeypatch.setattr(ni, '_gurobi_model', slow_build)
+    return now
+
+
+def test_model_construction_is_charged_to_the_case_deadline(monkeypatch):
+    require_gurobi()
+    observed = _record_lagrangian_solves(monkeypatch)
+    _slow_model_construction(monkeypatch, 0.75)
+    graph, source, sink = ni.read_flow_file(ROOT / 'testcases/tiny_a.flow')
+    result = ni.solve_nip_gurobi_relaxation(graph, source, sink, 1, 0, 15,
+                                           time_limit=1.0)
+    # The first build uses 0.75 s of the 1 s budget, so its solve gets the
+    # 0.25 s left. The second build ends past the deadline: no solve.
+    assert [limit for _, limit in observed] == [pytest.approx(0.25)]
+    assert result['time_limited']
+    assert [item['status'] for item in result['iterations']] == ['OPTIMAL']
+    assert result['lower_bound'] == result['iterations'][0]['lower_bound']
+
+
+def test_no_solve_starts_once_model_construction_spends_the_budget(
+        monkeypatch):
+    require_gurobi()
+    observed = _record_lagrangian_solves(monkeypatch)
+    _slow_model_construction(monkeypatch, 1.25)
+    graph, source, sink = ni.read_flow_file(ROOT / 'testcases/tiny_a.flow')
+    result = ni.solve_nip_gurobi_relaxation(graph, source, sink, 1, 0, 15,
+                                           time_limit=1.0)
+    assert observed == []
+    assert result == {'lower_bound': 0.0, 'feasible_flow': None,
+                      'interdicted_edges': [], 'iterations': [],
+                      'time_limited': True}
 
 
 def test_lagrangian_uses_the_requested_threads_and_no_default_limit(
@@ -325,6 +374,34 @@ def test_benchmark_passes_its_threads_and_time_limit_to_the_lagrangian(
     assert calls == [{'time_limit': 7.5, 'threads': 3}]
     assert ('3 threads, lambda interval [0,maxflow], 7.5 s limit per case'
             in out.read_text())
+    assert '# Lagrangian_time_limited:' in out.read_text()
+    assert pandas.read_csv(out, comment='#').Lagrangian_time_limited.tolist() \
+        == [True]
+
+
+def _lagrangian_with(lower_bound, flow, time_limited=False):
+    """Stand-in Lagrangian search with a chosen bound, incumbent and stop."""
+    return lambda *args, **kwargs: {
+        'lower_bound': lower_bound, 'feasible_flow': flow,
+        'interdicted_edges': [], 'iterations': [{'status': 'OPTIMAL'}],
+        'time_limited': time_limited}
+
+
+@pytest.mark.parametrize('time_limited', [True, False])
+def test_case_level_lagrangian_timeout_is_recorded_in_the_row(
+        monkeypatch, time_limited):
+    # Every recorded solve is OPTIMAL; only the case flag tells the two apart.
+    monkeypatch.setattr(ni, 'solve_nip_gurobi_relaxation',
+                        _lagrangian_with(5.0, 5.0, time_limited))
+    row = rb.run_case(str(ROOT / 'testcases/tiny_a.flow'), 1, 'auto',
+                      'brute', [], baselines=['lagrangian'])
+    assert row['Lagrangian_time_limited'] is time_limited
+
+
+def test_case_level_timeout_is_blank_without_the_lagrangian_pass():
+    row = rb.run_case(str(ROOT / 'testcases/tiny_a.flow'), 1, 'auto',
+                      'brute', [], baselines=['greedy', 'lp'])
+    assert row['Lagrangian_time_limited'] == ''
 
 
 def _lp_with_bound(lower_bound, flow):
@@ -340,17 +417,81 @@ def test_bound_exceeds_ignores_rounding_but_not_real_conflicts():
     assert cb.bound_exceeds(5, 5.001)
 
 
+def test_bound_above_the_exact_optimum_supports_no_gap(monkeypatch):
+    # tiny_a with B=1 has exact optimum 5. A candidate bound of 6 is wrong
+    # even though the only feasible flow (the stand-in LP's 10) is above it:
+    # its gap of (10-6)/10 = 0.4 would understate the true 0.5.
+    monkeypatch.setattr(cb, 'lp_round_repair', _lp_with_bound(6.0, 10.0))
+    with pytest.warns(RuntimeWarning, match='Bound_conflicts'):
+        row = rb.run_case(str(ROOT / 'testcases/tiny_a.flow'), 1, 'auto',
+                          'brute', [], baselines=['lp'])
+    assert row['Opt_NIP'] == 5
+    assert row['LP_lower_bound'] == 6.0
+    assert row['Bound_conflicts'] == 'LP_lower_bound>Opt_NIP'
+    assert row['Lower_bound'] == ''
+    assert row['LP_Round_Repair_gap'] == ''
+
+
 def test_result_below_the_bound_is_flagged_instead_of_raising(monkeypatch):
-    # tiny_a with B=1: greedy reaches flow 5, so a bound of 6 contradicts
-    # it, while the stand-in LP's flow of 7 is consistent with that bound.
+    # Greedy's flow of 5 also contradicts the bound of 6. Every gap that
+    # would rest on that bound stays empty, the stand-in LP's included.
     monkeypatch.setattr(cb, 'lp_round_repair', _lp_with_bound(6.0, 7.0))
-    with pytest.warns(RuntimeWarning, match='Greedy'):
+    with pytest.warns(RuntimeWarning, match='Bound_conflicts'):
         row = rb.run_case(str(ROOT / 'testcases/tiny_a.flow'), 1, 'auto',
                           'brute', [], baselines=['greedy', 'lp'])
     assert row['Greedy'] == 5
-    assert row['Bound_conflicts'] == 'Greedy'
+    assert row['Bound_conflicts'] == ('LP_lower_bound>Opt_NIP;'
+                                      'LP_lower_bound>Greedy')
+    assert row['Lower_bound'] == ''
     assert row['Greedy_gap'] == ''
-    assert row['LP_Round_Repair_gap'] == pytest.approx(1 / 7)
+    assert row['LP_Round_Repair_gap'] == ''
+
+
+def test_bound_above_the_uncut_flow_is_a_conflict(monkeypatch):
+    monkeypatch.setattr(cb, 'lp_round_repair', _lp_with_bound(1000.0, 2000.0))
+    with pytest.warns(RuntimeWarning, match='Bound_conflicts'):
+        row = rb.run_case(str(ROOT / 'testcases/tiny_a.flow'), 1, 'auto',
+                          'brute', [], baselines=['lp'])
+    assert row['Bound_conflicts'] == ('LP_lower_bound>Opt_NIP;'
+                                      'LP_lower_bound>maxflow')
+
+
+@pytest.mark.parametrize('lp_bound, lagrangian_bound, expected_conflicts', [
+    (6.0, 4.0, 'LP_lower_bound>Opt_NIP;LP_lower_bound>Greedy;'
+               'LP_lower_bound>Lagrangian_Feasible'),
+    (4.0, 6.0, 'Lagrangian_lower_bound>Opt_NIP;Lagrangian_lower_bound>Greedy;'
+               'Lagrangian_lower_bound>Lagrangian_Feasible'),
+])
+def test_a_weaker_bound_that_passes_the_checks_still_supports_the_gaps(
+        monkeypatch, lp_bound, lagrangian_bound, expected_conflicts):
+    monkeypatch.setattr(cb, 'lp_round_repair', _lp_with_bound(lp_bound, 10.0))
+    monkeypatch.setattr(ni, 'solve_nip_gurobi_relaxation',
+                        _lagrangian_with(lagrangian_bound, 5.0))
+    with pytest.warns(RuntimeWarning, match='Bound_conflicts'):
+        row = rb.run_case(str(ROOT / 'testcases/tiny_a.flow'), 1, 'auto',
+                          'brute', [], baselines=['greedy', 'lp', 'lagrangian'])
+    # Raw candidates are kept; only the one that passes sets the gaps.
+    assert (row['LP_lower_bound'], row['Lagrangian_lower_bound']) == (
+        lp_bound, lagrangian_bound)
+    assert row['Bound_conflicts'] == expected_conflicts
+    assert row['Lower_bound'] == 4.0
+    assert row['Greedy_gap'] == pytest.approx(0.2)
+    assert row['LP_Round_Repair_gap'] == pytest.approx(0.6)
+    assert row['Lagrangian_Feasible_gap'] == pytest.approx(0.2)
+
+
+def test_consistent_bounds_raise_no_conflict(monkeypatch):
+    monkeypatch.setattr(cb, 'lp_round_repair', _lp_with_bound(4.0, 10.0))
+    monkeypatch.setattr(ni, 'solve_nip_gurobi_relaxation',
+                        _lagrangian_with(5.0, 5.0))
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        row = rb.run_case(str(ROOT / 'testcases/tiny_a.flow'), 1, 'auto',
+                          'brute', [], baselines=['greedy', 'lp', 'lagrangian'])
+    assert row['Bound_conflicts'] == ''
+    assert row['Lower_bound'] == 5.0
+    assert row['Greedy_gap'] == 0
+    assert row['LP_Round_Repair_gap'] == pytest.approx(0.5)
 
 
 def test_bound_conflict_in_one_case_does_not_end_a_multi_case_run(
@@ -364,7 +505,10 @@ def test_bound_conflict_in_one_case_does_not_end_a_multi_case_run(
                         '--baselines', 'greedy,lp', '--case', cases[0],
                         '--case', cases[1], '--out', str(out)]) == 0
     frame = pandas.read_csv(out, comment='#')
-    assert list(frame.Bound_conflicts) == ['Greedy', 'Greedy']
+    assert len(frame) == 2
+    assert frame.Bound_conflicts.str.startswith('LP_lower_bound>Opt_NIP;').all()
+    assert frame.Lower_bound.isna().all()
     assert frame.Greedy_gap.isna().all()
-    assert frame.LP_Round_Repair_gap.tolist() == pytest.approx([0.5, 0.5])
+    assert frame.LP_Round_Repair_gap.isna().all()
+    assert (frame.LP_lower_bound == 1000.0).all()
     assert '# Bound_conflicts:' in out.read_text()

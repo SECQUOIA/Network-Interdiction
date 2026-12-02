@@ -402,23 +402,33 @@ tolerances; `Lagrangian_Feasible` retains only budget-feasible incumbents and
 is empty if none was found. The search uses `--gurobi-threads` threads
 (default 8) and at most 100 iterations; midpoint selection need not maximize
 the Lagrangian bound. Each case has a wall-time budget of
-`--lagrangian-time-limit` seconds (default 60): each solve gets only the time
-left, so the search ends shortly after the budget runs out. A solve cut off by
-the limit still contributes its global bound, which remains valid, and its
-incumbent if within budget; each iteration's `status` is `OPTIMAL` or
-`TIME_LIMIT`.
+`--lagrangian-time-limit` seconds (default 60), and building each model
+counts against it: the deadline is checked again just before each solve,
+which gets only the time left then, and no solve starts once the budget is
+spent. The search can therefore overrun by at most one model build or one
+max-flow check. A solve cut off by the limit still contributes its global
+bound, which remains valid, and its incumbent if within budget; each
+iteration's `status` is `OPTIMAL` or `TIME_LIMIT`. `Lagrangian_time_limited`
+is `True` whenever the budget ended the search (even if every recorded solve
+is `OPTIMAL`), `False` otherwise, and empty when the pass did not run.
 `Lagrangian_time_sec` includes model construction and all iterations.
 
-When either bound pass runs, `Lower_bound` is the largest available lower
-bound. Each available feasible SA, QA or baseline result `F` gets a `_gap`
+When either bound pass runs, `LP_lower_bound` and `Lagrangian_lower_bound`
+are candidates for the shared bound. Each candidate is first checked against
+the exact optimum `Opt_NIP`, the uncut flow `maxflow` and every available
+feasible result. A candidate more than a rounding error above any of them is
+contradicted, which points to a solver tolerance or a bug. Instead of
+stopping the run, the row names each contradiction in `Bound_conflicts` (for
+example `LP_lower_bound>Opt_NIP;LP_lower_bound>Greedy`), keeps the raw value
+in the candidate's own column, and a warning is printed. `Lower_bound` is the
+largest candidate that passes these checks, and is empty when none does.
+Each available feasible SA, QA or baseline result `F` then gets a `_gap`
 column `(F-Lower_bound)/F`, an upper bound on relative suboptimality for this
-minimization problem. Zero flow has gap zero; unrun or infeasible results
-remain empty. A feasible result more than a rounding error below `Lower_bound`
-would contradict the bound, which points to a solver tolerance or a bug.
-Instead of stopping the run, the row names it in `Bound_conflicts`, leaves
-its gap empty, and a warning is printed. These are gaps in **surviving
-flow**, not the flow-reduction ratios plotted elsewhere. Benders and the
-complete per-family comparison remain separate work under #15.
+minimization problem, so no gap rests on a contradicted bound. Zero flow has
+gap zero; unrun or infeasible results, and every result when `Lower_bound` is
+empty, remain empty. These are gaps in **surviving flow**, not the
+flow-reduction ratios plotted elsewhere. Benders and the complete per-family
+comparison remain separate work under #15.
 
 A real run needs the licensed tools:
 

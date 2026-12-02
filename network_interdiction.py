@@ -194,13 +194,16 @@ def solve_nip_gurobi_relaxation(G, src_node, tgt_node, B, λ_min, λ_max,
     The existing midpoint search is a heuristic for choosing multipliers,
     not a proof that its best lower bound equals the budgeted optimum.
 
-    ``time_limit`` is a wall-time budget in seconds for the whole search:
-    each solve gets only the time left, and no solve starts once it is
-    spent. Model construction and the max-flow check are not interrupted,
-    so the search can end slightly after the budget. A solve stopped by the
-    limit still contributes its ObjBound, which remains a valid bound on
-    L(lambda), and its incumbent if it has one; the search then stops and
-    ``time_limited`` is True. None means no limit. ``threads`` overrides
+    ``time_limit`` is a wall-time budget in seconds for the whole search,
+    model construction included: the deadline is checked again after each
+    model is built, the solve gets only the time left then, and no solve
+    starts once the budget is spent. Building one model and the max-flow
+    check after a solve are not interrupted, so the search can end after
+    the budget by at most one of those. A solve stopped by the limit still
+    contributes its ObjBound, which remains a valid bound on L(lambda), and
+    its incumbent if it has one. Whenever the budget ends the search,
+    ``time_limited`` is True and the bounds, incumbent and history gathered
+    so far are returned. None means no limit. ``threads`` overrides
     Gurobi's Threads parameter; None keeps the default of 8.
     """
     if (not np.isfinite([λ_min, λ_max]).all()
@@ -236,11 +239,9 @@ def solve_nip_gurobi_relaxation(G, src_node, tgt_node, B, λ_min, λ_max,
 
     while (not finished and num_of_iterations_without_improvement < 5
            and curr_ite < max_iterations):
-        if deadline is not None:
-            remaining = deadline - time.perf_counter()
-            if remaining <= 0:
-                time_limited = True
-                break
+        if deadline is not None and deadline - time.perf_counter() <= 0:
+            time_limited = True
+            break
         curr_ite += 1
         curr_λ = (λ_min + λ_max) / 2
         list_of_λs.append(curr_λ)
@@ -251,8 +252,6 @@ def solve_nip_gurobi_relaxation(G, src_node, tgt_node, B, λ_min, λ_max,
         m = _gurobi_model()
         if threads is not None:
             m.setParam('Threads', int(threads))
-        if deadline is not None:
-            m.setParam('TimeLimit', remaining)
 
         # Create binary variables x indexed over edges of G
         x = m.addVars(G.edges(), vtype=GRB.BINARY, name='x')
@@ -273,6 +272,15 @@ def solve_nip_gurobi_relaxation(G, src_node, tgt_node, B, λ_min, λ_max,
 
         # pi_t - pi_s <= -1
         m.addConstr(pi[tgt_node] - pi[src_node] <= -1)
+
+        # Building the model used part of the budget: the solve gets only
+        # what is left now, and does not start if nothing is.
+        if deadline is not None:
+            remaining = deadline - time.perf_counter()
+            if remaining <= 0:
+                time_limited = True
+                break
+            m.setParam('TimeLimit', remaining)
 
         # Solve the model
         m.optimize()
