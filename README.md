@@ -18,7 +18,8 @@ You'll also need:
   All production Gurobi models explicitly use eight threads by default,
   including exact references, penalty checks, Lagrangian solves, and pieces.
   The timed trajectory solver also defaults to eight; its
-  `--gurobi-threads` option can override that dedicated solve. Thread count
+  `--gurobi-threads` option can override that dedicated solve and the
+  Lagrangian baseline. Thread count
   is recorded in benchmark headers. Earlier saved timing results retain
   their original settings and must not be mixed with an eight-thread rerun.
   NetworkX partitioning, contraction, and max-flow calculations are separate
@@ -399,6 +400,80 @@ instance contributed nothing measurable there. Both are free to compute;
 `--baselines none` turns them off and `--seed` fixes the random one. On the
 checked-in sample both baselines already reach the optimum on every row, so
 the sample shows the format rather than separating SA from greedy.
+
+Two additional baselines are opt-in:
+
+```bash
+python run_benchmark.py --exact brute --solvers sa --baselines greedy,random,lp \
+    --case testcases/tiny_a.flow:1:auto --out /tmp/lp_comparison.csv
+```
+
+`lp` solves a **continuous LP relaxation** with SciPy/HiGHS, rounds each
+interdiction variable at 0.5, and applies the same greedy budget repair used
+for annealer samples. `LP_Round_Repair` is the surviving flow of that feasible
+cut; `LP_lower_bound` is a lower bound, not a feasible solution. Both are in
+flow-capacity units. `LP_time_sec` includes LP construction, solve and bound
+verification; `LP_repair_time_sec` includes rounding, repair and final scoring.
+The plot draws the feasible result alongside the other baselines. Historical
+CSVs without these optional columns remain supported.
+
+The LP minimizes `sum(c_e*z_e)` subject to `pi_u-pi_v <= x_e+z_e`,
+`sum(x_e) <= B`, `pi_s=1`, `pi_t=0`, with every variable in `[0,1]`.
+This is the projection of the McCormick linearization of the binary
+min-cut/interdiction model. Relaxing integrality gives a lower bound; its
+integrality gap can be large, as shown by
+[Altner, Ergun and Uhan (2010)](https://doi.org/10.1016/j.orl.2009.09.013).
+No approximation guarantee is claimed for rounding and repair.
+
+The bound is independently reconstructed from HiGHS' inequality marginals.
+For `A*v <= b`, box bounds `l <= v <= u`, and any `y <= 0`,
+`b*y + min_{l<=v<=u} (c-A.T*y)*v` is a lower bound. We project the returned
+duals to that sign, evaluate the expression using exact rational arithmetic
+on the input numbers, and round the final float downward. Thus a numerical
+dual-stationarity residual cannot silently turn an LP objective into an
+invalid bound. `LP_objective` separately records the solver's primal value.
+
+`--baselines lp,lagrangian` also runs the existing **binary Lagrangian**
+search, requiring Gurobi. This is different from the LP relaxation: it
+removes the budget constraint and adds `lambda*(sum(x)-B)` to the objective.
+The search returns each iteration's multiplier, global solver lower bound,
+objective, cut count and surviving flow in `Lagrangian_iterations` (JSON).
+`Lagrangian_lower_bound` retains the best bound, subject to Gurobi's numerical
+tolerances; `Lagrangian_Feasible` retains only budget-feasible incumbents and
+is empty if none was found. The search uses `--gurobi-threads` threads
+(default 8) and at most 100 iterations; midpoint selection need not maximize
+the Lagrangian bound. Each case has a wall-time budget of
+`--lagrangian-time-limit` seconds (default 60), and building each model
+counts against it: the deadline is checked again just before each solve,
+which gets only the time left then, and no solve starts once the budget is
+spent. The budget is a soft limit. The search can still end after it,
+because a model build or the max-flow check after a solve is not
+interrupted, and Gurobi can run past its
+[`TimeLimit`](https://docs.gurobi.com/projects/optimizer/en/current/reference/parameters.html#parameter:TimeLimit)
+while it finishes a stopped solve and computes its result attributes. A
+solve cut off by the limit still contributes its global
+bound, which remains valid, and its incumbent if within budget; each
+iteration's `status` is `OPTIMAL` or `TIME_LIMIT`. `Lagrangian_time_limited`
+is `True` whenever the budget ended the search (even if every recorded solve
+is `OPTIMAL`), `False` otherwise, and empty when the pass did not run.
+`Lagrangian_time_sec` includes model construction and all iterations.
+
+When either bound pass runs, `LP_lower_bound` and `Lagrangian_lower_bound`
+are candidates for the shared bound. Each candidate is first checked against
+the exact optimum `Opt_NIP`, the uncut flow `maxflow` and every available
+feasible result. A candidate more than a rounding error above any of them is
+contradicted, which points to a solver tolerance or a bug. Instead of
+stopping the run, the row names each contradiction in `Bound_conflicts` (for
+example `LP_lower_bound>Opt_NIP;LP_lower_bound>Greedy`), keeps the raw value
+in the candidate's own column, and a warning is printed. `Lower_bound` is the
+largest candidate that passes these checks, and is empty when none does.
+Each available feasible SA, QA or baseline result `F` then gets a `_gap`
+column `(F-Lower_bound)/F`, an upper bound on relative suboptimality for this
+minimization problem, so no gap rests on a contradicted bound. Zero flow has
+gap zero; unrun or infeasible results, and every result when `Lower_bound` is
+empty, remain empty. These are gaps in **surviving flow**, not the
+flow-reduction ratios plotted elsewhere. Benders and the complete per-family
+comparison remain separate work under #15.
 
 A real run needs the licensed tools:
 
