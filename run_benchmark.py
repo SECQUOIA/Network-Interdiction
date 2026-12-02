@@ -79,7 +79,7 @@ reproducible.
 Opt-in `lp` solves the continuous relaxation, rounds x >= 0.5, and applies
 the same repair. `lagrangian` runs the existing binary Gurobi multiplier
 search and retains its iteration bounds; it uses --gurobi-threads and a
-wall-time budget of --lagrangian-time-limit seconds (default 60) per case,
+soft wall-time budget of --lagrangian-time-limit seconds (default 60) per case,
 keeping the bounds and incumbents found so far; Lagrangian_time_limited is
 True when that budget ended the search. LP_lower_bound and
 Lagrangian_lower_bound are candidate lower bounds on surviving flow. Each is
@@ -734,8 +734,10 @@ def main(argv=None):
     parser.add_argument(
         '--lagrangian-time-limit', type=parse_time_limit,
         default=DEFAULT_LAGRANGIAN_TIME_LIMIT, metavar='SECONDS',
-        help="wall-time limit for each case's lagrangian search; it keeps "
-             "the bounds and incumbents found so far "
+        help="soft wall-time limit for each case's lagrangian search (a "
+             "model build, a max-flow check or Gurobi finishing a stopped "
+             "solve can run past it); it keeps the bounds and incumbents "
+             "found so far "
              f"(default: {DEFAULT_LAGRANGIAN_TIME_LIMIT:g})")
     parser.add_argument(
         '--max-exact-vars', type=int, default=DEFAULT_MAX_EXACT_VARS,

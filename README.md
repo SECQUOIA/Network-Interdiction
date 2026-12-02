@@ -405,8 +405,12 @@ the Lagrangian bound. Each case has a wall-time budget of
 `--lagrangian-time-limit` seconds (default 60), and building each model
 counts against it: the deadline is checked again just before each solve,
 which gets only the time left then, and no solve starts once the budget is
-spent. The search can therefore overrun by at most one model build or one
-max-flow check. A solve cut off by the limit still contributes its global
+spent. The budget is a soft limit. The search can still end after it,
+because a model build or the max-flow check after a solve is not
+interrupted, and Gurobi can run past its
+[`TimeLimit`](https://docs.gurobi.com/projects/optimizer/en/current/reference/parameters.html#parameter:TimeLimit)
+while it finishes a stopped solve and computes its result attributes. A
+solve cut off by the limit still contributes its global
 bound, which remains valid, and its incumbent if within budget; each
 iteration's `status` is `OPTIMAL` or `TIME_LIMIT`. `Lagrangian_time_limited`
 is `True` whenever the budget ended the search (even if every recorded solve

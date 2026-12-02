@@ -194,12 +194,14 @@ def solve_nip_gurobi_relaxation(G, src_node, tgt_node, B, λ_min, λ_max,
     The existing midpoint search is a heuristic for choosing multipliers,
     not a proof that its best lower bound equals the budgeted optimum.
 
-    ``time_limit`` is a wall-time budget in seconds for the whole search,
-    model construction included: the deadline is checked again after each
-    model is built, the solve gets only the time left then, and no solve
-    starts once the budget is spent. Building one model and the max-flow
-    check after a solve are not interrupted, so the search can end after
-    the budget by at most one of those. A solve stopped by the limit still
+    ``time_limit`` is a soft wall-time budget in seconds for the whole
+    search, model construction included: the deadline is checked again
+    after each model is built, the solve gets only the time left then, and
+    no solve starts once the budget is spent. The search can still end after
+    the budget: building a model and the max-flow check after a solve are
+    not interrupted, and Gurobi can run past its TimeLimit while it finishes
+    a stopped solve and computes its result attributes. A solve stopped by
+    the limit still
     contributes its ObjBound, which remains a valid bound on L(lambda), and
     its incumbent if it has one. Whenever the budget ends the search,
     ``time_limited`` is True and the bounds, incumbent and history gathered
