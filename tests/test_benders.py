@@ -2,12 +2,15 @@
 import itertools
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
+import gurobipy as gp
 import networkx as nx
 import pytest
 import pandas as pd
 
 import benders
+import classical_baselines as cb
 import network_interdiction as ni
 import run_benchmark as rb
 from test_gurobi_trajectory import require_gurobi
@@ -118,7 +121,9 @@ def test_deadline_exhausted_by_initial_flow_dispatches_no_master(monkeypatch):
 
 
 @pytest.mark.parametrize('kwargs', [dict(time_limit=0), dict(time_limit=float('inf')),
-                                     dict(max_iterations=0), dict(max_iterations=True)])
+                                     dict(max_iterations=0), dict(max_iterations=True),
+                                     dict(threads=0), dict(threads=-1),
+                                     dict(threads=True), dict(threads=1.5)])
 def test_invalid_resource_limits_fail_before_dispatch(kwargs, monkeypatch):
     monkeypatch.setattr(benders, 'flow_cut', lambda *a: pytest.fail('flow dispatched'))
     with pytest.raises(ValueError):
@@ -173,3 +178,275 @@ def test_invalid_cli_limit_fails_before_any_case_work(option, value, monkeypatch
         rb.main(['--baselines', 'benders', option, value,
                  '--case', 'testcases/tiny_a.flow:1:auto', '--out', 'unused.csv'])
     assert error.value.code == 2
+
+
+class _FakeMasterModel:
+    """Minimal Gurobi-like master stub for deterministic stopping-path tests."""
+
+    def __init__(self, steps):
+        self._steps = iter(steps)
+        self.Params = SimpleNamespace(Threads=8, MIPGap=None, MIPGapAbs=None,
+                                      TimeLimit=None)
+        self._x = {}
+        self.Status = gp.GRB.OPTIMAL
+        self.SolCount = 0
+        self._obj_bound = 0.0
+        self.optimize_calls = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def addVars(self, edges, vtype=None, name=''):
+        self._x = {edge: SimpleNamespace(X=0.0) for edge in edges}
+        return self._x
+
+    def addVar(self, lb=0, name=''):
+        return 0.0
+
+    def addConstr(self, expr):
+        return expr
+
+    def setObjective(self, expr, sense):
+        pass
+
+    @property
+    def ObjBound(self):
+        if isinstance(self._obj_bound, Exception):
+            raise self._obj_bound
+        return self._obj_bound
+
+    def optimize(self):
+        self.optimize_calls += 1
+        step = next(self._steps)
+        self.Status = step['status']
+        self.SolCount = step.get('sol_count', 1)
+        self._obj_bound = step.get('obj_bound', 0.0)
+        selected = set(step.get('cut', ()))
+        for edge, var in self._x.items():
+            var.X = 1.0 if edge in selected else 0.0
+        if 'hook' in step:
+            step['hook']()
+
+
+def _install_fake_master(monkeypatch, steps):
+    model = _FakeMasterModel(steps)
+    monkeypatch.setattr(ni, '_gurobi_model', lambda: model)
+    monkeypatch.setattr(benders.gp, 'quicksum', lambda terms: 0)
+    return model
+
+
+def test_threads_parameter_reaches_master_and_csv_provenance(monkeypatch, tmp_path):
+    require_gurobi()
+    seen_threads = []
+    real_model_factory = ni._gurobi_model
+
+    class _RecordingModel:
+        def __init__(self):
+            self._inner = real_model_factory()
+        def __enter__(self):
+            self._m = self._inner.__enter__()
+            return self._m
+        def __exit__(self, *args):
+            seen_threads.append(self._m.Params.Threads)
+            return self._inner.__exit__(*args)
+
+    monkeypatch.setattr(ni, '_gurobi_model', lambda: _RecordingModel())
+    graph, source, sink = tiny()
+    res = benders.solve(graph, source, sink, 1, threads=3)
+    assert res['status'] == 'optimal'
+    assert seen_threads == [3]
+
+    out = tmp_path / 'threads.csv'
+    assert rb.main(['--exact', 'brute', '--solvers', 'none',
+                    '--baselines', 'benders', '--gurobi-threads', '2',
+                    '--case', str(ROOT / 'testcases/tiny_a.flow') + ':1:auto',
+                    '--out', str(out)]) == 0
+    assert seen_threads == [3, 2]
+    assert 'Benders: binary Gurobi master, 2 threads,' in out.read_text()
+
+
+def test_pre_solve_deadline_expiry_dispatches_no_master_optimize(monkeypatch):
+    graph, source, sink = tiny()
+    # start=0, subproblem_time=0.5, initial deadline check=0.5 (<1),
+    # loop remaining check=1.5 (>=1 -> remaining <= 0), result()=1.5
+    ticks = iter([0.0, 0.5, 0.5, 1.5, 1.5])
+    monkeypatch.setattr(benders.time, 'perf_counter', lambda: next(ticks))
+    model = _install_fake_master(monkeypatch, [])
+    result = benders.solve(graph, source, sink, 1, time_limit=1.0, threads=2)
+    assert model.Params.Threads == 2
+    assert model.optimize_calls == 0
+    assert result['status'] == 'time_limit'
+    assert result['iterations'] == 0
+    assert result['flow'] == rb.max_flow(graph, source, sink)
+
+
+@pytest.mark.parametrize('sol_count', [0, 1])
+def test_master_time_limit_exits_as_time_limit_even_with_incumbent(monkeypatch, sol_count):
+    graph, source, sink = tiny()
+    edge = sorted(graph.edges())[0]
+    model = _install_fake_master(monkeypatch, [
+        {'status': gp.GRB.TIME_LIMIT, 'sol_count': sol_count,
+         'obj_bound': 2.0, 'cut': [edge]},
+    ])
+    orig_flow_cut = benders.flow_cut
+    flow_calls = []
+    def tracked_flow_cut(*args, **kwargs):
+        flow_calls.append(args)
+        return orig_flow_cut(*args, **kwargs)
+    monkeypatch.setattr(benders, 'flow_cut', tracked_flow_cut)
+
+    # max_iterations=1 ensures TIME_LIMIT does not fall through to iteration_limit
+    # even though wall clock has not reached deadline.
+    result = benders.solve(graph, source, sink, 1, time_limit=60.0, max_iterations=1)
+    assert model.optimize_calls == 1
+    assert len(flow_calls) == 1  # only the initial empty-cut flow
+    assert result['status'] == 'time_limit'
+    assert result['lower_bound'] == 2.0
+    assert result['interdicted_edges'] == []
+
+
+@pytest.mark.parametrize('bad_bound', [
+    AttributeError('no ObjBound'),
+    gp.GurobiError(10005, 'Unable to retrieve attribute ObjBound'),
+    gp.GRB.INFINITY,
+    -gp.GRB.INFINITY,
+    float('nan'),
+])
+def test_master_interrupted_handles_missing_and_infinite_objbound(monkeypatch, bad_bound):
+    graph, source, sink = tiny()
+    _install_fake_master(monkeypatch, [
+        {'status': gp.GRB.INTERRUPTED, 'sol_count': 0, 'obj_bound': bad_bound},
+    ])
+    result = benders.solve(graph, source, sink, 1, time_limit=60.0)
+    assert result['status'] == 'interrupted'
+    assert result['lower_bound'] == 0.0
+    assert result['iterations'] == 1
+
+
+@pytest.mark.parametrize('master_status', [gp.GRB.TIME_LIMIT, gp.GRB.INTERRUPTED])
+def test_gap_closure_on_time_limit_or_interrupt_reports_optimal(monkeypatch, master_status):
+    graph, source, sink = tiny()
+    initial_flow = rb.max_flow(graph, source, sink)
+    _install_fake_master(monkeypatch, [
+        {'status': master_status, 'sol_count': 0, 'obj_bound': float(initial_flow)},
+    ])
+    result = benders.solve(graph, source, sink, 1, time_limit=60.0)
+    assert result['status'] == 'optimal'
+    assert result['lower_bound'] == float(initial_flow)
+    assert result['flow'] == initial_flow
+    assert len(result['history']) == 1
+    assert result['history'][0]['master_status'] == master_status
+
+
+@pytest.mark.parametrize('master_status', [gp.GRB.TIME_LIMIT, gp.GRB.INTERRUPTED, gp.GRB.OPTIMAL])
+def test_bound_contradiction_raises_before_early_exit(monkeypatch, master_status):
+    graph, source, sink = tiny()
+    initial_flow = rb.max_flow(graph, source, sink)
+    _install_fake_master(monkeypatch, [
+        {'status': master_status, 'sol_count': 0, 'obj_bound': float(initial_flow) + 0.5},
+    ])
+    with pytest.raises(RuntimeError, match='lower bound exceeds feasible flow'):
+        benders.solve(graph, source, sink, 1, time_limit=60.0)
+
+
+def test_post_master_and_post_subproblem_deadline_checks(monkeypatch):
+    graph, source, sink = tiny()
+    edge = sorted(graph.edges())[0]
+
+    # Case 1: deadline expires during master optimize (after status OPTIMAL) -> skip flow_cut.
+    now = [0.0]
+    monkeypatch.setattr(benders.time, 'perf_counter', lambda: now[0])
+    def advance_past_deadline():
+        now[0] = 2.0
+    _install_fake_master(monkeypatch, [
+        {'status': gp.GRB.OPTIMAL, 'sol_count': 1, 'obj_bound': 1.0,
+         'cut': [edge], 'hook': advance_past_deadline},
+    ])
+    orig_flow_cut = benders.flow_cut
+    flow_calls = []
+    def tracked_flow_cut(*args, **kwargs):
+        flow_calls.append(args)
+        return orig_flow_cut(*args, **kwargs)
+    monkeypatch.setattr(benders, 'flow_cut', tracked_flow_cut)
+    res1 = benders.solve(graph, source, sink, 1, time_limit=1.0)
+    assert res1['status'] == 'time_limit'
+    assert len(flow_calls) == 1
+
+    # Case 2: deadline expires during subproblem flow_cut -> record history, stop before cut/next master.
+    now[0] = 0.0
+    flow_calls.clear()
+    model2 = _install_fake_master(monkeypatch, [
+        {'status': gp.GRB.OPTIMAL, 'sol_count': 1, 'obj_bound': 1.0, 'cut': [edge]},
+    ])
+    def expiring_flow_cut(*args, **kwargs):
+        flow_calls.append(args)
+        if len(flow_calls) == 2:
+            now[0] = 2.0
+        return orig_flow_cut(*args, **kwargs)
+    monkeypatch.setattr(benders, 'flow_cut', expiring_flow_cut)
+    res2 = benders.solve(graph, source, sink, 1, time_limit=1.0, max_iterations=5)
+    assert res2['status'] == 'time_limit'
+    assert model2.optimize_calls == 1
+    assert len(res2['history']) == 1
+    assert res2['cut_count'] == 1  # initial cut only; post-subproblem cut skipped
+
+
+def test_over_budget_master_and_unexpected_status_raise(monkeypatch):
+    graph, source, sink = tiny()
+    two_edges = sorted(graph.edges())[:2]
+    _install_fake_master(monkeypatch, [
+        {'status': gp.GRB.OPTIMAL, 'sol_count': 1, 'obj_bound': 0.0, 'cut': two_edges},
+    ])
+    with pytest.raises(RuntimeError, match='over-budget cut'):
+        benders.solve(graph, source, sink, 1)
+
+    _install_fake_master(monkeypatch, [
+        {'status': gp.GRB.INFEASIBLE, 'sol_count': 0, 'obj_bound': 0.0},
+    ])
+    with pytest.raises(RuntimeError, match='Benders master failed'):
+        benders.solve(graph, source, sink, 1)
+
+
+def test_tolerance_contract_matches_gurobi_defaults_and_protects_large_integer_gaps(monkeypatch):
+    graph, source, sink = tiny()
+    initial_flow = rb.max_flow(graph, source, sink)
+    # 5e-7 gap is within Gurobi's 1e-6 default tolerance (old 1e-7 would stall).
+    _install_fake_master(monkeypatch, [
+        {'status': gp.GRB.OPTIMAL, 'sol_count': 1, 'obj_bound': float(initial_flow) - 5e-7},
+    ])
+    res_close = benders.solve(graph, source, sink, 1, max_iterations=1)
+    assert res_close['status'] == 'optimal'
+
+    # On huge integer capacities (10**11), an actual integer gap of 1 must NOT
+    # be falsely closed as optimal even though 1e-9 * 10**11 == 100 > 1.
+    big = nx.DiGraph()
+    big.add_weighted_edges_from([(0, 1, 10**11), (1, 2, 10**11)])
+    _install_fake_master(monkeypatch, [
+        {'status': gp.GRB.OPTIMAL, 'sol_count': 1,
+         'obj_bound': float(10**11 - 1), 'cut': []},
+    ])
+    res_big = benders.solve(big, 0, 2, 1, max_iterations=1)
+    assert res_big['status'] == 'iteration_limit'
+    assert res_big['flow'] - res_big['lower_bound'] == pytest.approx(1.0)
+
+
+def test_benders_contradicted_bound_flags_bound_conflicts(monkeypatch):
+    monkeypatch.setattr(cb, 'lp_round_repair', lambda *a, **k: {
+        'lower_bound': 4.0, 'lp_objective': 4.0, 'fractional_x': [],
+        'rounded_edges': [], 'interdicted_edges': [], 'flow': 10.0,
+        'lp_time_sec': 0.0, 'repair_time_sec': 0.0})
+    monkeypatch.setattr(benders, 'solve', lambda *a, **k: {
+        'flow': 5, 'interdicted_edges': [], 'lower_bound': 100.0,
+        'status': 'optimal', 'iterations': 1, 'cut_count': 1,
+        'runtime_sec': 0.0, 'master_time_sec': 0.0, 'subproblem_time_sec': 0.0,
+        'history': [], 'cuts': []})
+    with pytest.warns(RuntimeWarning, match='Bound_conflicts'):
+        row = rb.run_case(str(ROOT / 'testcases/tiny_a.flow'), 1, 'auto',
+                          'brute', [], baselines=['lp', 'benders'])
+    assert 'Benders_lower_bound>Opt_NIP' in row['Bound_conflicts']
+    assert 'Benders_lower_bound>Benders' in row['Bound_conflicts']
+    assert row['Lower_bound'] == 4.0
+    assert row['Benders_gap'] == pytest.approx(0.2)

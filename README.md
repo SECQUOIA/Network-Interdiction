@@ -18,7 +18,8 @@ You'll also need:
   All production Gurobi models explicitly use eight threads by default,
   including exact references, penalty checks, Lagrangian solves, and pieces.
   The timed trajectory solver also defaults to eight; its
-  `--gurobi-threads` option can override that dedicated solve. Thread count
+  `--gurobi-threads` option can override that dedicated solve and the
+  Lagrangian baseline. Thread count
   is recorded in benchmark headers. Earlier saved timing results retain
   their original settings and must not be mixed with an eight-thread rerun.
   NetworkX partitioning, contraction, and max-flow calculations are separate
@@ -398,16 +399,39 @@ The search returns each iteration's multiplier, global solver lower bound,
 objective, cut count and surviving flow in `Lagrangian_iterations` (JSON).
 `Lagrangian_lower_bound` retains the best bound, subject to Gurobi's numerical
 tolerances; `Lagrangian_Feasible` retains only budget-feasible incumbents and
-is empty if none was found. The search uses eight threads and at most 100
-iterations; midpoint selection need not maximize the Lagrangian bound.
+is empty if none was found. The search uses `--gurobi-threads` threads
+(default 8) and at most 100 iterations; midpoint selection need not maximize
+the Lagrangian bound. Each case has a wall-time budget of
+`--lagrangian-time-limit` seconds (default 60), and building each model
+counts against it: the deadline is checked again just before each solve,
+which gets only the time left then, and no solve starts once the budget is
+spent. The budget is a soft limit. The search can still end after it,
+because a model build or the max-flow check after a solve is not
+interrupted, and Gurobi can run past its
+[`TimeLimit`](https://docs.gurobi.com/projects/optimizer/en/current/reference/parameters.html#parameter:TimeLimit)
+while it finishes a stopped solve and computes its result attributes. A
+solve cut off by the limit still contributes its global
+bound, which remains valid, and its incumbent if within budget; each
+iteration's `status` is `OPTIMAL` or `TIME_LIMIT`. `Lagrangian_time_limited`
+is `True` whenever the budget ended the search (even if every recorded solve
+is `OPTIMAL`), `False` otherwise, and empty when the pass did not run.
 `Lagrangian_time_sec` includes model construction and all iterations.
 
-When either bound pass runs, `Lower_bound` is the largest available lower
-bound. Each available feasible SA, QA or baseline result `F` gets a `_gap`
-column `(F-Lower_bound)/F`, an upper bound on relative suboptimality for this
-minimization problem. Zero flow has gap zero; unrun or infeasible results
-remain empty. These are gaps in **surviving flow**, not the flow-reduction
-ratios plotted elsewhere.
+When any bound pass runs, `LP_lower_bound`, `Lagrangian_lower_bound` and
+`Benders_lower_bound` are candidates for the shared bound. Each candidate is
+first checked against the exact optimum `Opt_NIP`, the uncut flow `maxflow` and
+every available feasible result. A candidate more than a rounding error above
+any of them is contradicted, which points to a solver tolerance or a bug.
+Instead of stopping the run, the row names each contradiction in
+`Bound_conflicts` (for example `LP_lower_bound>Opt_NIP;LP_lower_bound>Greedy`),
+keeps the raw value in the candidate's own column, and a warning is printed.
+`Lower_bound` is the largest candidate that passes these checks, and is empty
+when none does. Each available feasible SA, QA or baseline result `F` then gets
+a `_gap` column `(F-Lower_bound)/F`, an upper bound on relative suboptimality
+for this minimization problem, so no gap rests on a contradicted bound. Zero
+flow has gap zero; unrun or infeasible results, and every result when
+`Lower_bound` is empty, remain empty. These are gaps in **surviving flow**, not
+the flow-reduction ratios plotted elsewhere.
 
 `--baselines greedy,random,lp,lagrangian,benders` adds a **Benders baseline**
 with a binary interdiction master solved by Gurobi and max-flow subproblems
@@ -416,8 +440,13 @@ solved by NetworkX. It accepts the nonnegative integer capacities used in
 `Benders_lower_bound` is the master lower bound, and `Benders_status` is
 `optimal`, `time_limit`, `iteration_limit` or `interrupted`. A limited run
 still returns its feasible incumbent and available lower bound; it does
-not become an exact reference. The bound also contributes to `Lower_bound`
-and the `_gap` columns. Unrun Benders columns remain empty.
+not become an exact reference. The bound participates in the shared
+`Bound_conflicts` / `Lower_bound` check and `_gap` columns. In
+`network_interdiction_plot.py`, rows with `Benders_status == optimal` plot
+under `Benders`, while non-optimal rows (`time_limit`, `iteration_limit`,
+`interrupted`) plot separately as a hatched `Benders (unconverged)` series so
+incomplete incumbents are never conflated with converged optima. Unrun Benders
+columns remain empty.
 
 ```bash
 python run_benchmark.py --exact brute --solvers sa \
@@ -445,11 +474,12 @@ completed candidate's bounds, feasible flows, elapsed time and master status.
 `Benders_interdicted_edges` records the final feasible cut as JSON so its
 surviving flow can be independently recomputed.
 `Benders_time_sec` includes model construction, all master solves and all
-max-flow subproblems. Masters use eight threads and zero requested MIP gap;
-their bounds and stopping comparisons remain subject to Gurobi's numerical
-tolerances. The default limits are 60 seconds and 1000 master solves per
-pass. The wall limit is cooperative: a NetworkX max-flow call in progress
-may overrun it, after which no further solve starts. Exact reference and
+max-flow subproblems. Masters honor `--gurobi-threads` (default 8) and use zero
+requested MIP gap; their bounds and stopping comparisons remain subject to
+Gurobi's numerical tolerances (stopping tolerance
+`min(0.1, max(1e-6, 1e-9 * max(1, upper)))`). The default limits are 60 seconds
+and 1000 master solves per pass. The wall limit is cooperative: a NetworkX
+max-flow call in progress may overrun it, after which no further solve starts. Exact reference and
 other baseline passes have their own timing and are outside that allowance.
 For timing comparisons, `Gurobi_total_time_sec` includes the monolithic
 trajectory model's construction, solve and final flow scoring;
@@ -487,6 +517,10 @@ sweeps default. There is one run per case and no dedicated warmup; references
 run first in the same process. These easy cases also have exact LP bounds
 and optimal greedy solutions. They validate execution and saved-cut scoring,
 not hardness, statistical timing differences, scaling or a speedup.
+Its manifest pins producing commit `9c6feeaf` (which ran with the same default
+8 threads and closed all three gaps cleanly; regenerating the 50-node sample
+after subsequent `--gurobi-threads`, stopping-boundary, and `Bound_conflicts`
+hardening requires a full Gurobi license beyond the pip size limit).
 The CSV leaves hardware and other unrun methods empty. Decomposition and
 the remaining same-instance baselines are still needed for #15's full table.
 

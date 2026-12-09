@@ -183,7 +183,8 @@ def create_random_erdos_renyi_graphs(n, p, seed=42):
 
 # add the knapsack constraint to objective
 def solve_nip_gurobi_relaxation(G, src_node, tgt_node, B, λ_min, λ_max,
-                               max_iterations=100):
+                               max_iterations=100, time_limit=None,
+                               threads=None):
     """Binary Lagrangian search, returning every iterate's solver lower bound.
 
     This is not a continuous LP relaxation. For each nonnegative lambda,
@@ -192,12 +193,30 @@ def solve_nip_gurobi_relaxation(G, src_node, tgt_node, B, λ_min, λ_max,
     Gurobi tolerances); an over-budget incumbent is never an upper bound.
     The existing midpoint search is a heuristic for choosing multipliers,
     not a proof that its best lower bound equals the budgeted optimum.
+
+    ``time_limit`` is a soft wall-time budget in seconds for the whole
+    search, model construction included: the deadline is checked again
+    after each model is built, the solve gets only the time left then, and
+    no solve starts once the budget is spent. The search can still end after
+    the budget: building a model and the max-flow check after a solve are
+    not interrupted, and Gurobi can run past its TimeLimit while it finishes
+    a stopped solve and computes its result attributes. A solve stopped by
+    the limit still
+    contributes its ObjBound, which remains a valid bound on L(lambda), and
+    its incumbent if it has one. Whenever the budget ends the search,
+    ``time_limited`` is True and the bounds, incumbent and history gathered
+    so far are returned. None means no limit. ``threads`` overrides
+    Gurobi's Threads parameter; None keeps the default of 8.
     """
     if (not np.isfinite([λ_min, λ_max]).all()
             or not 0 <= λ_min <= λ_max):
         raise ValueError('lambda interval must be finite and nonnegative')
     if not isinstance(max_iterations, int) or max_iterations < 1:
         raise ValueError('max_iterations must be positive')
+    if time_limit is not None and not (np.isfinite(time_limit)
+                                       and time_limit > 0):
+        raise ValueError('time_limit must be positive and finite')
+    deadline = None if time_limit is None else time.perf_counter() + time_limit
     def compute_objective(di_g, x):
         di_g_copy = di_g.copy()
         edge_counter = 0
@@ -217,10 +236,14 @@ def solve_nip_gurobi_relaxation(G, src_node, tgt_node, B, λ_min, λ_max,
     curr_ite = 0
     history = []
     lower_bound = 0.0
+    time_limited = False
 
 
     while (not finished and num_of_iterations_without_improvement < 5
            and curr_ite < max_iterations):
+        if deadline is not None and deadline - time.perf_counter() <= 0:
+            time_limited = True
+            break
         curr_ite += 1
         curr_λ = (λ_min + λ_max) / 2
         list_of_λs.append(curr_λ)
@@ -229,6 +252,8 @@ def solve_nip_gurobi_relaxation(G, src_node, tgt_node, B, λ_min, λ_max,
             list_of_λs.pop(0)
 
         m = _gurobi_model()
+        if threads is not None:
+            m.setParam('Threads', int(threads))
 
         # Create binary variables x indexed over edges of G
         x = m.addVars(G.edges(), vtype=GRB.BINARY, name='x')
@@ -250,19 +275,43 @@ def solve_nip_gurobi_relaxation(G, src_node, tgt_node, B, λ_min, λ_max,
         # pi_t - pi_s <= -1
         m.addConstr(pi[tgt_node] - pi[src_node] <= -1)
 
+        # Building the model used part of the budget: the solve gets only
+        # what is left now, and does not start if nothing is.
+        if deadline is not None:
+            remaining = deadline - time.perf_counter()
+            if remaining <= 0:
+                time_limited = True
+                break
+            m.setParam('TimeLimit', remaining)
+
         # Solve the model
         m.optimize()
-        if m.Status != GRB.OPTIMAL:
+        if m.Status == GRB.TIME_LIMIT:
+            time_limited = True
+        elif m.Status != GRB.OPTIMAL:
             raise RuntimeError('Lagrangian solve did not reach optimality')
-        lower_bound = max(lower_bound, float(m.ObjBound))
+        status = 'OPTIMAL' if m.Status == GRB.OPTIMAL else 'TIME_LIMIT'
+        # A solve stopped before its root bound reports ObjBound = -inf.
+        bound = float(m.ObjBound)
+        lower_bound = max(lower_bound, bound)
+        recorded = bound if np.isfinite(bound) else None
+        if m.SolCount == 0:
+            history.append({'lambda': curr_λ, 'status': status,
+                            'lower_bound': recorded,
+                            'objective': None, 'num_interdicted': None,
+                            'surviving_flow': None})
+            print(f'Iteration {curr_ite}, Current lambda is {curr_λ}, '
+                  'stopped by the time limit before an incumbent')
+            break
 
         x_vals = []
         for e in G.edges():
             x_vals.append(int(x[e].X > 0.5))
-        
+
         num_interdicted_edge = sum(x_vals)
         curr_obj = compute_objective(G, x_vals)
-        history.append({'lambda': curr_λ, 'lower_bound': float(m.ObjBound),
+        history.append({'lambda': curr_λ, 'status': status,
+                        'lower_bound': recorded,
                         'objective': float(m.ObjVal),
                         'num_interdicted': num_interdicted_edge,
                         'surviving_flow': float(curr_obj)})
@@ -283,12 +332,15 @@ def solve_nip_gurobi_relaxation(G, src_node, tgt_node, B, λ_min, λ_max,
         
         if len(list_of_λs) == 5 and np.std(list_of_λs) < 0.1:
             finished = True
+        if time_limited:
+            break
 
     print('-------------------')
     print(f'Best obj is {best_obj}')
     return {'lower_bound': lower_bound,
             'feasible_flow': None if not np.isfinite(best_obj) else float(best_obj),
-            'interdicted_edges': best_sol, 'iterations': history}
+            'interdicted_edges': best_sol, 'iterations': history,
+            'time_limited': time_limited}
 
 # add dual constraint to the objective
 def gurobi_verify_parameters(G, src_node, tgt_node, B, λ, β):
