@@ -2,7 +2,8 @@
 
 The SDK requires NetworkX <3; this repository requires >=3.2. Install
 requirements-qci.txt into a separate environment and set QCI_PYTHON to its
-Python executable. QCI_TOKEN stays in the environment, never in JSON or argv.
+Python executable. QCI_TOKEN and QCI_API_URL are both required by
+qci-client 5.0.3 and stay in the environment, never in JSON or argv.
 Calling solve_bqm_qci submits one hardware job; there is no automatic resubmission.
 """
 import json
@@ -65,11 +66,16 @@ def decode_response(bqm, variables, response, expected_samples):
     """Validate the binary result and recompute energies in original BQM units."""
     if response.get('status') != 'COMPLETED':
         raise RuntimeError(f"QCI job did not complete: {response.get('status')!r}")
-    result = response.get('results') or {}
-    solutions, counts = result.get('solutions', []), result.get('counts', [])
+    result = response.get('results')
+    if not isinstance(result, dict):
+        raise ValueError('QCI returned empty or malformed results payload')
+    solutions, counts = result.get('solutions'), result.get('counts')
+    if not isinstance(solutions, list) or not isinstance(counts, list):
+        raise ValueError('QCI returned malformed solutions/counts containers')
     if not solutions or len(solutions) != len(counts):
         raise ValueError('QCI returned empty or mismatched solutions/counts')
-    if any(len(row) != len(variables) or any(value not in (0, 1) for value in row)
+    if any(not isinstance(row, list) or len(row) != len(variables)
+           or any(isinstance(value, bool) or value not in (0, 1) for value in row)
            for row in solutions):
         raise ValueError('QCI returned a nonbinary or wrongly sized solution')
     if any(isinstance(count, bool) or not isinstance(count, numbers.Integral)
@@ -118,6 +124,8 @@ def solve_bqm_qci(bqm, *, python_executable=None, num_samples=20,
         raise ValueError('Set QCI_PYTHON to the separate requirements-qci.txt environment')
     if not os.environ.get('QCI_TOKEN'):
         raise ValueError('Set QCI_TOKEN in the environment before requesting a QCI job')
+    if not os.environ.get('QCI_API_URL'):
+        raise ValueError('Set QCI_API_URL in the environment before requesting a QCI job')
     worker = Path(__file__).with_name('qci_worker.py')
     try:
         process = subprocess.run([str(executable), str(worker)],
@@ -131,8 +139,11 @@ def solve_bqm_qci(bqm, *, python_executable=None, num_samples=20,
     messages = _messages(process.stdout)
     if process.returncode or not messages or messages[-1].get('event') != 'result':
         job = next((m['job_id'] for m in messages if m.get('job_id')), 'unknown')
-        raise RuntimeError(f'QCI worker failed; job ID {job}. Check SDK setup, credentials '
-                           'and remote job state before resubmitting.')
+        err = (messages[-1].get('error_type')
+               if messages and messages[-1].get('event') == 'error' else None)
+        detail = f' ({err})' if isinstance(err, str) and err.isidentifier() else ''
+        raise RuntimeError(f'QCI worker failed{detail}; job ID {job}. Check SDK setup, '
+                           'credentials and remote job state before resubmitting.')
     try:
         return decode_response(bqm, variables, messages[-1], int(num_samples))
     except (ValueError, RuntimeError, TypeError, KeyError) as error:

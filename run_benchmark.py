@@ -50,8 +50,10 @@ SA_raw_samples, QA_raw_samples
                 JSON records with energies, occurrence counts, interdicted
                 arcs, actual surviving flows and budget-feasibility flags
 *_pre_greedy_*  corresponding diagnostics for the greedy-repair input pool;
-                for QA this is after classical steepest descent, so it can
-                differ from raw; SA has no descent stage
+                for QA this is after classical steepest descent (retaining each
+                originating raw record's num_occurrences without aggregating
+                identical descended minima), so it can differ from raw; SA has
+                no descent stage
 Greedy          surviving flow after interdicting B arcs greedily from an
                 empty interdiction, one highest-impact arc at a time
 Random_Greedy   best surviving flow over 20 random interdictions (each arc
@@ -142,8 +144,10 @@ import datetime
 import itertools
 import json
 import math
+import os
 import subprocess
 import sys
+import tempfile
 import time
 
 import dimod
@@ -580,7 +584,7 @@ def repo_commit():
         return 'unknown'
 
 
-def provenance_lines(args, solvers, baselines, rows=()):
+def provenance_lines(args, solvers, baselines, rows=(), *, partial=False):
     """
     Comment header for the CSV. network_interdiction_plot.py already reads
     the CSV with comment='#', so these lines are stripped on load.
@@ -617,7 +621,9 @@ def provenance_lines(args, solvers, baselines, rows=()):
                      'the <=20 lowest-energy raw records, not occurrence-weighted reads; '
                      'the examined denominator and record diagnostics are retained')
         lines.append('pre_greedy diagnostics describe the repair input pool; '
-                     'QA includes classical steepest descent, SA/QCI/QAOA equal raw')
+                     'QA includes classical steepest descent (carrying each '
+                     'originating raw record num_occurrences without '
+                     'aggregating identical minima), SA/QCI/QAOA equal raw')
     if args.exact == 'gurobi':
         lines.append(f"Gurobi trajectory solve threads: {args.gurobi_threads}")
     if any(case[2] == 'auto' for case in args.cases):
@@ -638,16 +644,32 @@ def provenance_lines(args, solvers, baselines, rows=()):
         lines.append(
             f"{'/'.join(sorted(missing))} columns are empty: that pass was "
             f"not run here. Re-run with --solvers to fill them.")
+    if partial:
+        lines.append(
+            f"partial output: saved {len(rows)} of {len(args.cases)} "
+            f"requested case(s) before an error or interrupt")
     return lines
 
 
 def write_csv(path, rows, header_lines):
-    with open(path, 'w', newline='') as handle:
-        for line in header_lines:
-            handle.write(f'# {line}\n')
-        writer = csv.DictWriter(handle, fieldnames=CSV_COLUMNS)
-        writer.writeheader()
-        writer.writerows(rows)
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile('w', newline='', dir=parent,
+                                         prefix='.tmp-', suffix='.csv',
+                                         delete=False) as handle:
+            tmp_path = handle.name
+            for line in header_lines:
+                handle.write(f'# {line}\n')
+            writer = csv.DictWriter(handle, fieldnames=CSV_COLUMNS)
+            writer.writeheader()
+            writer.writerows(rows)
+        os.replace(tmp_path, path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None and os.path.exists(tmp_path):
+            os.unlink(tmp_path)
 
 
 def main(argv=None):
@@ -724,16 +746,26 @@ def main(argv=None):
     rng = np.random.default_rng(args.seed)
 
     rows = []
-    for instance, B, curr_λ in args.cases:
-        print(f'=== {instance} B={B} lambda={curr_λ} ===')
-        rows.append(run_case(instance, B, curr_λ, args.exact, solvers,
-                             args.max_exact_vars, baselines, rng,
-                             sa_seed=args.seed,
-                             gurobi_threads=args.gurobi_threads,
-                             qci_options=qci_options, qaoa_options=qaoa_options))
+    try:
+        for instance, B, curr_λ in args.cases:
+            print(f'=== {instance} B={B} lambda={curr_λ} ===')
+            rows.append(run_case(instance, B, curr_λ, args.exact, solvers,
+                                 args.max_exact_vars, baselines, rng,
+                                 sa_seed=args.seed,
+                                 gurobi_threads=args.gurobi_threads,
+                                 qci_options=qci_options,
+                                 qaoa_options=qaoa_options))
+            # Flush completed rows atomically after every case so a later
+            # timeout, error, or interrupt never discards finished work/receipts.
+            write_csv(args.out, rows,
+                      provenance_lines(args, solvers, baselines, rows,
+                                       partial=len(rows) < len(args.cases)))
+    except BaseException:
+        if rows:
+            print(f'Preserved {len(rows)} completed row(s) in {args.out} '
+                  f'before stopping.', file=sys.stderr)
+        raise
 
-    write_csv(args.out, rows,
-              provenance_lines(args, solvers, baselines, rows))
     print(f'Wrote {len(rows)} row(s) to {args.out}')
     return 0
 
