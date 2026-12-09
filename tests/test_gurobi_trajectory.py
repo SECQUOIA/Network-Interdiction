@@ -70,10 +70,15 @@ def test_run_case_records_times_and_a_consistent_trajectory():
     require_gurobi()
     row = rb.run_case(tiny('tiny_b'), 2, 'auto', 'gurobi', solvers=['sa'],
                       baselines=['greedy', 'random', 'lp', 'lagrangian', 'benders'], sa_seed=0)
-    for column in rb.TIME_COLUMNS:
+    for column in ('Gurobi_time_sec', 'SA_time_sec', 'SA_repair_time_sec',
+                   'Greedy_time_sec', 'Random_Greedy_time_sec', 'LP_time_sec',
+                   'LP_repair_time_sec', 'Lagrangian_time_sec', 'Benders_time_sec',
+                   'Gurobi_total_time_sec', 'SA_total_time_sec', 'Reference_time_sec'):
         assert isinstance(row[column], float) and row[column] >= 0, column
     assert row['Gurobi_total_time_sec'] >= row['Gurobi_time_sec']
     assert row['SA_total_time_sec'] >= row['SA_time_sec'] + row['SA_repair_time_sec']
+    assert row['QCI_time_sec'] == row['QCI_repair_time_sec'] == ''
+    assert row['QAOA_time_sec'] == row['QAOA_repair_time_sec'] == ''
     trajectory = json.loads(row[rb.TRAJECTORY_COLUMN])
     assert min(flow for _, flow in trajectory) == row['Opt_NIP']
 
