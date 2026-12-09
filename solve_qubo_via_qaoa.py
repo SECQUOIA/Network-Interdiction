@@ -72,21 +72,9 @@ def solve_bqm_qaoa(bqm, *, reps=1, shots=2500, maxiter=100, seed=0, max_qubits=2
     validate_options(reps=reps, shots=shots, maxiter=maxiter, seed=seed,
                      max_qubits=max_qubits, threads=threads)
     validate_bqm(bqm, max_qubits)
-    import_start = time.perf_counter()
-    import qaoa_common as qc
-    from qaoa_qiskit import QiskitBackend
-    import_time = time.perf_counter() - import_start
-
-    start = time.perf_counter()
     variables = _canonical_variables(bqm)
-    h, J, offset = qc.ising_from_bqm(bqm, variables)
-    J = dict(sorted(J.items()))
-    scale = float(max(np.max(np.abs(h)), max(map(abs, J.values()), default=0)))
-    if scale == 0 or not all(math.isfinite(v) for v in [*h, *J.values(), offset]):
-        raise ValueError('QAOA needs a nonconstant Hamiltonian with finite coefficients')
-    # QiskitBackend's cost protocol only needs these fields, not NIP references.
-    problem = SimpleNamespace(h=h, J=J, offset=offset, scale=scale, num_qubits=len(variables))
     mixer = None
+    labels = None
     if fixed_weight_variables is not None:
         from qaoa_xy import FixedWeightMixer
         labels = tuple(fixed_weight_variables)
@@ -97,8 +85,21 @@ def solve_bqm_qaoa(bqm, *, reps=1, shots=2500, maxiter=100, seed=0, max_qubits=2
         mixer.validate(len(variables))
     elif hamming_weight is not None or initial_state != 'basis':
         raise ValueError('fixed-weight settings require a variable register')
-    backend = QiskitBackend(problem, int(reps), fixed_weight=mixer,
-                            max_parallel_threads=int(threads))
+    import_start = time.perf_counter()
+    import qaoa_common as qc
+    from qaoa_qiskit import QiskitBackend
+    import_time = time.perf_counter() - import_start
+
+    start = time.perf_counter()
+    h, J, offset = qc.ising_from_bqm(bqm, variables)
+    J = dict(sorted(J.items()))
+    scale = float(max(np.max(np.abs(h)), max(map(abs, J.values()), default=0)))
+    if scale == 0 or not all(math.isfinite(v) for v in [*h, *J.values(), offset]):
+        raise ValueError('QAOA needs a nonconstant Hamiltonian with finite coefficients')
+    # QiskitBackend's cost protocol only needs these fields, not NIP references.
+    problem = SimpleNamespace(h=h, J=J, offset=offset, scale=scale, num_qubits=len(variables))
+    backend = QiskitBackend(problem, int(reps), max_parallel_threads=int(threads),
+                            fixed_weight=mixer)
     build_time = time.perf_counter() - start
     start = time.perf_counter()
     theta, value, evaluations = qc.optimize_angles(

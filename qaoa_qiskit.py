@@ -80,7 +80,7 @@ class QiskitBackend:
 
     def __init__(self, problem, reps, method='statevector',
                  max_bond_dimension=None, warm_start_angles=None,
-                 fixed_weight=None, max_parallel_threads=None):
+                 max_parallel_threads=None, fixed_weight=None):
         if method not in METHODS:
             raise ValueError(f'unknown method {method!r}, expected one of '
                              f'{tuple(METHODS)}')

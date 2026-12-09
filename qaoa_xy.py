@@ -10,9 +10,6 @@ import math
 from numbers import Integral
 
 import numpy as np
-from qiskit import QuantumCircuit
-from qiskit.circuit import ParameterVector
-from qiskit.circuit.library import StatePreparation
 
 MAX_DICKE_QUBITS = 12
 
@@ -64,6 +61,9 @@ def fixed_weight_ansatz(problem, reps, mixer):
     if isinstance(reps, bool) or not isinstance(reps, Integral) or reps < 1:
         raise ValueError('reps must be a positive integer')
     qubits = mixer.validate(problem.num_qubits)
+    from qiskit import QuantumCircuit
+    from qiskit.circuit import ParameterVector
+    from qiskit.circuit.library import StatePreparation
     register = set(qubits)
     circuit = QuantumCircuit(problem.num_qubits)
     if mixer.initial == 'basis' or mixer.weight in (0, len(qubits)):
@@ -83,8 +83,9 @@ def fixed_weight_ansatz(problem, reps, mixer):
         for i, coeff in enumerate(problem.h):
             if coeff != 0:
                 circuit.rz(2*gamma*coeff/problem.scale, i)
-        for (i, j), coeff in problem.J.items():
-            circuit.rzz(2*gamma*coeff/problem.scale, i, j)
+        for (i, j), coeff in sorted(problem.J.items()):
+            if coeff != 0:
+                circuit.rzz(2*gamma*coeff/problem.scale, i, j)
         for i, j in ring_pairs(qubits):
             circuit.rxx(2*beta, i, j)
             circuit.ryy(2*beta, i, j)

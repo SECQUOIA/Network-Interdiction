@@ -175,9 +175,10 @@ def main(argv=None):
     cases = [(p, int(b)) for p, b in (case.rsplit(':', 1) for case in args.case)]
     for path, _ in cases:
         Path(path).read_bytes()
+    root = Path(__file__).resolve().parent
     data = {'schema': 1, 'producer_commit': subprocess.check_output(
-        ['git', 'rev-parse', 'HEAD'], text=True).strip(),
-        'source_sha256': {p: digest(p) for p in SOURCE_FILES},
+        ['git', 'rev-parse', 'HEAD'], cwd=str(root), text=True).strip(),
+        'source_sha256': {p: digest(root / p) for p in SOURCE_FILES},
         'versions': {p: importlib.metadata.version(p) for p in ('qiskit', 'qiskit-aer',
             'gurobipy', 'dwave-neal', 'networkx', 'dimod', 'numpy', 'pyqubo')},
         'controls': {'reps': args.reps, 'shots': args.shots, 'maxiter': args.maxiter,

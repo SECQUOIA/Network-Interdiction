@@ -114,6 +114,37 @@ def test_invalid_registers_are_refused(mixer):
         mixer.validate(4)
 
 
+def test_one_qubit_fixed_register_and_zero_couplings_and_pre_import_validation(monkeypatch):
+    import sys
+    with pytest.raises(ValueError, match='no mixing gate'):
+        FixedWeightMixer((0,), 0).validate(1)
+
+    # Zero couplings in problem.J must not emit no-op RZZ gates.
+    p, bqm, _, _ = small_problem(3)
+    p_zero = SimpleNamespace(h=p.h, J={**p.J, (0, 1): 0.0}, offset=p.offset,
+                             scale=p.scale, num_qubits=p.num_qubits)
+    b1 = QiskitBackend(p, 1, fixed_weight=FixedWeightMixer((0, 2), 1))
+    b2 = QiskitBackend(p_zero, 1, fixed_weight=FixedWeightMixer((0, 2), 1))
+    assert b1.circuit.count_ops() == b2.circuit.count_ops()
+    assert b1.circuit.depth() == b2.circuit.depth()
+
+    # Positional 6th argument still maps to max_parallel_threads (PR #22 compatibility).
+    b_pos = QiskitBackend(p, 1, 'statevector', None, None, 1)
+    assert b_pos.backend_options['max_parallel_threads'] == 1
+
+    # Invalid fixed-weight options in solve_bqm_qaoa fail before importing qaoa_qiskit.
+    monkeypatch.setitem(sys.modules, 'qaoa_qiskit', None)
+    for bad_kwargs in (
+        dict(hamming_weight=1),
+        dict(initial_state='dicke'),
+        dict(fixed_weight_variables=['not_a_var'], hamming_weight=1),
+        dict(fixed_weight_variables=['v0', 'v1'], hamming_weight=3),
+        dict(fixed_weight_variables=['v0', 'v1'], hamming_weight=1, initial_state='bad'),
+    ):
+        with pytest.raises(ValueError):
+            solve_bqm_qaoa(bqm, reps=1, shots=16, maxiter=4, **bad_kwargs)
+
+
 def test_product_warm_start_cannot_break_fixed_weight_contract():
     p, _, _, _ = small_problem(3)
     with pytest.raises(ValueError, match='cannot use product'):

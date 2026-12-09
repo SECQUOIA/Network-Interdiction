@@ -99,9 +99,19 @@ def test_all_retained_counts_and_scores_against_independent_flow_audit():
 
 
 def test_saved_campaign_manifest():
+    data = json.loads((ROOT / 'results/xy_comparison.json').read_text())
     manifest = json.loads((ROOT/'results/xy_comparison.manifest.json').read_text())
     assert manifest['result_sha256'] == hashlib.sha256(
         (ROOT/'results/xy_comparison.json').read_bytes()).hexdigest()
-    assert manifest['completed_sampler_methods'] == 10
-    assert manifest['inapplicable_linear_methods'] == 2
+    assert manifest['producer_commit'] == data['producer_commit']
+    assert data['source_sha256']
+    for rel_path, recorded_digest in data['source_sha256'].items():
+        source_path = ROOT / rel_path
+        assert source_path.is_file()
+        assert hashlib.sha256(source_path.read_bytes()).hexdigest() == recorded_digest
+    completed = sum(m['status'] == 'completed' for r in data['rows'] for m in r['methods'])
+    inapplicable = sum(m['status'] == 'not_applicable' for r in data['rows'] for m in r['methods'])
+    assert manifest['completed_sampler_methods'] == completed == 10
+    assert manifest['inapplicable_linear_methods'] == inapplicable == 2
+    assert manifest['completed_milp_references'] == len(data['rows']) == 3
     assert manifest['failed_attempts'] == manifest['hardware_runs'] == 0
