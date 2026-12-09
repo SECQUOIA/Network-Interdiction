@@ -18,6 +18,7 @@ Command line (needs requirements-qaoa.txt):
 
     python qaoa_qiskit.py testcases/tiny_a.flow --budget 1 --reps 2
 """
+import numbers
 import sys
 
 import numpy as np
@@ -73,7 +74,8 @@ class QiskitBackend:
     name = 'qiskit'
 
     def __init__(self, problem, reps, method='statevector',
-                 max_bond_dimension=None, warm_start_angles=None):
+                 max_bond_dimension=None, warm_start_angles=None,
+                 max_parallel_threads=None):
         if method not in METHODS:
             raise ValueError(f'unknown method {method!r}, expected one of '
                              f'{tuple(METHODS)}')
@@ -81,6 +83,14 @@ class QiskitBackend:
         self.reps = reps
         self.method = method
         self.backend_options = {'method': METHODS[method]}
+        if max_parallel_threads is not None:
+            if (isinstance(max_parallel_threads, bool)
+                    or not isinstance(max_parallel_threads, numbers.Integral)
+                    or max_parallel_threads < 1):
+                raise ValueError('max_parallel_threads must be a positive integer')
+            self.backend_options['max_parallel_threads'] = int(max_parallel_threads)
+            self.backend_options['max_parallel_experiments'] = 1
+            self.backend_options['max_parallel_shots'] = 1
         if max_bond_dimension is not None:
             if method != 'mps':
                 raise ValueError('max_bond_dimension applies to method mps')
@@ -123,7 +133,10 @@ class QiskitBackend:
                                  optimization_level=0)
         self.estimator = EstimatorV2(
             options={'backend_options': dict(self.backend_options)})
-        self.simulator = AerSimulator(method='statevector')
+        sim_options = {k: v for k, v in self.backend_options.items()
+                       if k != 'matrix_product_state_max_bond_dimension'}
+        sim_options['method'] = 'statevector'
+        self.simulator = AerSimulator(**sim_options)
 
     def normalized_expectation(self, theta):
         """
