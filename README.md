@@ -222,8 +222,8 @@ and remaining batch cases still complete. The standalone modules below still
 support larger approximate MPS runs. An unselected pass or an empty strict
 lambda window leaves all QAOA columns empty. The existing plot still displays
 SA/QA series; QAOA comparison data is available in the CSV. No IBM account or
-hardware submission is involved; Runtime integration and device fitting remain
-under #17.
+hardware submission is involved in this default Aer path. The optional IBM path
+below uses the same result columns and reference scoring.
 
 The [saved shared-run sample](results/shared_sa_qaoa.csv) and
 [manifest](results/shared_sa_qaoa.json) use seed 0, `--qaoa-threads 1`, 2500 SA
@@ -244,6 +244,114 @@ warmup histories: one-time Qiskit imports are charged to the first QAOA call's
 speedup or an advantage. The 21-qubit case is the largest in this bounded
 sample, not a demonstrated simulator limit. All selected cuts are independently
 audited, and producing-commit source/input hashes are pinned in the manifest.
+
+### IBM Runtime and offline routing
+
+[qaoa_ibm.py](qaoa_ibm.py) implements fixed-angle sampling through the
+[current client-side IBM Runtime Sampler](https://quantum.cloud.ibm.com/docs/en/api/qiskit-ibm-runtime/executor-sampler-sampler).
+Install `requirements-ibm.txt` alongside core and QAOA requirements. The tested
+Runtime 0.50 API is bounded to its minor version; IBM dependencies stay optional.
+The adapter takes a BQM, an explicit backend and `2*p` finite angles in the same
+normalized-Hamiltonian beta-then-gamma order as Aer. Angles can be trained locally
+or transferred; this path performs no hardware optimization loop. Measurements
+are attached before routing so returned classical bit `i` still names BQM
+variable `i`, even after placement and swaps. Energies are recomputed from the
+original BQM, including its offset.
+
+For a future hardware run, configure a saved account using IBM's
+[account setup instructions](https://quantum.cloud.ibm.com/docs/en/guides/save-credentials),
+then select a device and supplied angles explicitly:
+
+```bash
+python run_benchmark.py --exact brute --solvers qaoa --baselines greedy \
+    --case testcases/tiny_a.flow:1:7.5 --qaoa-engine ibm \
+    --ibm-backend YOUR_DEVICE --ibm-theta 0.441105168324448 -0.6094963505585733 \
+    --qaoa-reps 1 --qaoa-shots 2500 --qaoa-max-qubits 24 \
+    --ibm-max-depth 10000 --ibm-timeout 0 --ibm-max-execution-time 300 \
+    --ibm-max-jobs 1 --ibm-max-total-execution-time 300 \
+    --ibm-receipt-dir receipts --allow-ibm-hardware \
+    --out results/ibm.csv
+```
+
+**That command submits a paid hardware job only when `--allow-ibm-hardware` is
+explicitly supplied.** Without `--allow-ibm-hardware` (or `allow_hardware=True`
+in `solve_bqm_ibm()`), live non-local hardware submissions are refused before
+contacting IBM Runtime; use `--ibm-dry-run` to validate options, planned job
+count (`--ibm-max-jobs`, default 1), and cumulative execution cap
+(`--ibm-max-total-execution-time`, default 300 s) without connecting. The
+example angles are the saved `tiny_a`, lambda 7.5 Aer angles; they are not
+asserted to work well on a device. Variables, Ising couplings, and shot records
+are canonically ordered (matching PR #21's Aer path). `--qaoa-maxiter` applies
+only to Aer. `--seed` seeds the IBM transpiler, not QPU measurements. Runtime
+jobs disable gate/measurement twirling and dynamical decoupling for a direct
+sampled-circuit comparison. `QAOA_time_sec` includes transpilation, client
+preparation, submission, queue and results; it excludes exact references/BQM
+construction and does not include earlier angle training. `QAOA_metadata`
+retains the job ID, execution mode, angles, canonical variables, target width,
+active physical qubits, layout, routed depth/gate counts, stage times and SDK
+versions. Service usage fields retain their original names and status: they
+measure service accounting, not bare circuit duration. Missing usage stays
+unmeasured; local SDK placeholder zeros are not reported as QPU timings.
+
+Direct calls to `solve_bqm_ibm()` raise `ValueError` for oversized BQMs or
+excessive routed depth before submission, and local simulation is capped at 24
+logical **and active routed** qubits. In multi-case `run_benchmark.py` batches,
+a case whose compiled QUBO exceeds the binding qubit limit skips only its QAOA
+pass (matching Aer) so other solvers/baselines and remaining cases complete.
+For live CLI hardware runs, durable uniquely named receipt JSONs (including
+the job ID, canonical variables, and BQM SHA-256 digest) are always written
+atomically immediately after submission — defaulting to
+`<dirname(--out)>/ibm_receipts` unless `--ibm-receipt-dir` overrides the
+directory — so repeated runs never overwrite prior paid receipts. Remote
+polling backs off from 5 s up to 30 s, tolerates up to 10 consecutive transient
+status-poll errors before failing cleanly (preserving the job ID and receipt),
+and `--ibm-timeout` defaults to `0` (`result_timeout_sec=None`) so queued paid
+jobs wait without timing out locally. A finite timeout, poll-error limit, or
+interrupt never cancels or resubmits the remote job; retrieve and score
+completed paid jobs later via `retrieve_bqm_ibm()` or
+`run_benchmark.py --qaoa-engine ibm --ibm-resume <receipt.json>`.
+The separate service execution cap excludes queue time. No live account or
+hardware was used to validate this implementation. Tests use actual SDK
+[local mode](https://quantum.cloud.ibm.com/docs/en/guides/local-testing-mode)
+with Aer, `GenericBackendV2`, and a bundled fake backend, plus mocked non-local
+backends, while forbidding HTTP requests.
+
+[profile_ibm_resources.py](profile_ibm_resources.py) only builds and routes
+circuits against bundled Sherbrooke (127 qubits) and Torino (133 qubits)
+snapshots. It never creates a service or samples a circuit:
+
+```bash
+python profile_ibm_resources.py --case testcases/tiny_a.flow:1:10 \
+    --case testcases/50.planarflow:5:10 --seed 0 --out results/ibm_fit.json
+```
+
+Each row retains input and snapshot hashes, controls, timing and either a routed
+resource count or an explicit `too_wide` / `too_deep` refusal. Every routed
+instruction is checked against the target, including coupling direction. These
+historical snapshots establish offline routing fit for the supplied cohort, not
+present-day device availability, noise tolerance or successful optimization.
+QPU and execution times remain unmeasured. Run under an outer wall-time/memory
+limit for larger studies.
+
+The [saved routing study](results/ibm_snapshot_resources.json) and
+[run manifest](results/ibm_snapshot_resources.manifest.json) cover all four tiny
+cases, nine tracked medium cases, and `50.planarflow` on both snapshots. At
+`p=1`, lambda 10, seed 0 and optimization level 1 with canonical variable order,
+11 of 14 cases route on each:
+
+| Snapshot | Largest fitted case in this cohort | Logical / active physical qubits | Routed depth | Two-qubit gates | Transpilation seconds |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Sherbrooke, 127 qubits | `planar_13_s0`, budget 3 | 116 / 119 | 966 | 1596 | 0.091 |
+| Torino, 133 qubits | `planar_13_s0`, budget 3 | 116 / 121 | 723 | 1584 | 0.081 |
+
+Both reject the 142-variable k-NN and 149-variable ER cases, and the
+912-variable `50.planarflow` QUBO, before transpilation. Thus this formulation of
+the 50-node case cannot fit either snapshot without decomposition or a different
+encoding. The chosen penalties and fixed angles define a routing experiment;
+they are not a certified penalty window or optimized solution. These are single
+compilations in case order, with first-call imports included and no warmup, so
+timings are observations rather than a compiler speed comparison. The study
+finished within its 300-second/8-GiB bound; no circuit was executed.
 
 
 The same QUBO the annealer samples can be solved with a penalty-QAOA, written
