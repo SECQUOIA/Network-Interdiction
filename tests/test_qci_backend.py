@@ -80,11 +80,22 @@ def test_recomputed_energy_restores_offset_and_occurrences():
 
 
 @pytest.mark.parametrize('solutions,counts', [([[0, 1]], [20]), ([[0, 1, 0.4]], [20]),
+    ([[True, 0, 0]], [20]), ([[0, False, 0]], [20]),
     ([[0, 0, 0]], [-1]), ([[0, 0, 0]], [True]), ([[0, 0, 0]], [19]),
     ([[0, 0, 0]], [20.0]), ([[0, 0, 0]], [1, 19])])
 def test_malformed_responses_are_not_silently_rounded_or_truncated(solutions, counts):
     with pytest.raises(ValueError):
         qci.decode_response(model(), list(model().variables), response(solutions, counts), 20)
+
+
+@pytest.mark.parametrize('bad_results', [None, [], 'not-a-dict',
+    {'solutions': 'bad', 'counts': [20]}, {'solutions': [[0, 0, 0]], 'counts': 'bad'},
+    {'solutions': ['000'], 'counts': [20]}])
+def test_malformed_result_containers_raise_value_error(bad_results):
+    payload = response()
+    payload['results'] = bad_results
+    with pytest.raises(ValueError):
+        qci.decode_response(model(), list(model().variables), payload, 20)
 
 
 def test_missing_device_time_remains_unmeasured():
@@ -103,12 +114,14 @@ def test_noncompleted_jobs_do_not_become_samples(status):
 
 def test_worker_exchange_does_not_serialize_credentials(monkeypatch):
     monkeypatch.setenv('QCI_TOKEN', 'secret-placeholder')
+    monkeypatch.setenv('QCI_API_URL', 'https://api.example.invalid')
     monkeypatch.setenv('QCI_PYTHON', '/isolated/python')
     calls = []
     def launch(command, **options):
         calls.append((command, options))
         assert command[0] == '/isolated/python'
         assert 'secret-placeholder' not in options['input']
+        assert 'api.example.invalid' not in options['input']
         assert options['timeout'] == 3
         return SimpleNamespace(returncode=0, stdout=json.dumps(response())+'\n')
     monkeypatch.setattr(qci.subprocess, 'run', launch)
@@ -118,6 +131,7 @@ def test_worker_exchange_does_not_serialize_credentials(monkeypatch):
 
 def test_timeout_retains_job_receipt_and_does_not_retry(monkeypatch):
     monkeypatch.setenv('QCI_TOKEN', 'placeholder')
+    monkeypatch.setenv('QCI_API_URL', 'https://api.example.invalid')
     calls = []
     def timeout(command, **kwargs):
         calls.append(command)
@@ -133,6 +147,7 @@ def test_timeout_retains_job_receipt_and_does_not_retry(monkeypatch):
 @pytest.mark.parametrize('status', ['ERRORED', 'CANCELLED', 'COMPLETED'])
 def test_result_validation_failure_retains_receipt_without_retry(monkeypatch, status):
     monkeypatch.setenv('QCI_TOKEN', 'placeholder')
+    monkeypatch.setenv('QCI_API_URL', 'https://api.example.invalid')
     result = response([[0.5, 0, 1]], [20])
     result['status'] = status
     calls = []
@@ -145,13 +160,35 @@ def test_result_validation_failure_retains_receipt_without_retry(monkeypatch, st
     assert len(calls) == 1
 
 
+def test_worker_error_propagates_safe_error_type_only(monkeypatch):
+    monkeypatch.setenv('QCI_TOKEN', 'placeholder')
+    monkeypatch.setenv('QCI_API_URL', 'https://api.example.invalid')
+    monkeypatch.setattr(qci.subprocess, 'run', lambda *a, **k: SimpleNamespace(
+        returncode=1,
+        stdout='{"event":"submitted","job_id":"offline-job"}\n'
+               '{"event":"error","error_type":"ModuleNotFoundError"}\n'))
+    with pytest.raises(RuntimeError, match=r'ModuleNotFoundError.*offline-job'):
+        qci.solve_bqm_qci(model(), python_executable='unused')
+
+    monkeypatch.setattr(qci.subprocess, 'run', lambda *a, **k: SimpleNamespace(
+        returncode=1,
+        stdout='{"event":"error","error_type":"secret token leaked"}\n'))
+    with pytest.raises(RuntimeError) as error:
+        qci.solve_bqm_qci(model(), python_executable='unused')
+    assert 'secret token leaked' not in str(error.value)
+
+
 def test_configuration_absence_does_not_start_a_worker(monkeypatch):
     monkeypatch.delenv('QCI_PYTHON', raising=False)
     monkeypatch.delenv('QCI_TOKEN', raising=False)
+    monkeypatch.delenv('QCI_API_URL', raising=False)
     monkeypatch.setattr(qci.subprocess, 'run', lambda *a, **k: pytest.fail('worker launched'))
     with pytest.raises(ValueError, match='QCI_PYTHON'):
         qci.solve_bqm_qci(model())
     with pytest.raises(ValueError, match='QCI_TOKEN'):
+        qci.solve_bqm_qci(model(), python_executable='unused')
+    monkeypatch.setenv('QCI_TOKEN', 'placeholder')
+    with pytest.raises(ValueError, match='QCI_API_URL'):
         qci.solve_bqm_qci(model(), python_executable='unused')
 
 
@@ -194,3 +231,34 @@ def test_empty_lambda_window_leaves_qci_unrun(monkeypatch, tmp_path):
     row = rb.run_case(str(path), 1, 'auto', 'brute', ['qci'])
     assert row['Opt_NIP'] == 5 and row['lambda'] == ''
     assert all(value == '' for key, value in row.items() if key.startswith('QCI_'))
+
+
+@pytest.mark.parametrize('exc_cls', [TimeoutError, RuntimeError])
+def test_multi_case_failure_preserves_completed_rows_and_receipts(monkeypatch, tmp_path, exc_cls):
+    import csv
+    calls = []
+    def sample_then_fail(bqm, **options):
+        calls.append(len(calls))
+        if len(calls) == 1:
+            sample = dimod.ExactSolver().sample(bqm).first.sample
+            return dimod.SampleSet.from_samples_bqm([sample], bqm, num_occurrences=[20],
+                info={'qci_job_id': 'offline-job-1', 'qci_device': 'dirac-3',
+                      'qci_device_usage_sec': 2, 'qci_client_version': '5.0.3'})
+        raise exc_cls('QCI failed on second case; job ID offline-job-2')
+
+    monkeypatch.setattr(qci, 'solve_bqm_qci', sample_then_fail)
+    out = tmp_path / 'partial_qci.csv'
+    case1 = str(ROOT / 'testcases/tiny_a.flow') + ':1:6'
+    case2 = str(ROOT / 'testcases/tiny_b.flow') + ':1:auto'
+    with pytest.raises(exc_cls, match='offline-job-2'):
+        rb.main(['--exact', 'brute', '--solvers', 'qci', '--baselines', 'none',
+                 '--case', case1, '--case', case2, '--out', str(out)])
+
+    text = out.read_text()
+    assert 'partial output: saved 1 of 2 requested case(s)' in text
+    saved = list(csv.DictReader(line for line in text.splitlines() if not line.startswith('#')))
+    assert len(saved) == 1
+    assert saved[0]['instance'].endswith('tiny_a.flow')
+    assert saved[0]['QCI_job_id'] == 'offline-job-1'
+    assert saved[0]['QCI_device_usage_sec'] == '2'
+    assert float(saved[0]['QCI_NIP']) == 5.0

@@ -28,9 +28,10 @@ You'll also need:
   the `dwave-ocean-sdk`, or set the `DWAVE_API_TOKEN` env var. The `sa`
   (simulated annealing, `dwave-neal`) path needs no credentials and is what
   `main()` uses by default.
-- **A QCI token and separate SDK environment**, only for the optional `qci`
-  pass. Set `QCI_TOKEN` in your environment and `QCI_PYTHON` to that
-  environment's Python; see [Dirac-3 setup](#qci-dirac-3-bqm-backend) below.
+- **A QCI token, API URL, and separate SDK environment**, only for the optional
+  `qci` pass. Set `QCI_TOKEN` and `QCI_API_URL` in your environment and
+  `QCI_PYTHON` to that environment's Python; see
+  [Dirac-3 setup](#qci-dirac-3-bqm-backend) below.
 - **Julia is not required.** `solve_nip_qubo` and
   `solve_nip_qubo_repair_once_end` call out to a `nip_cubic.jl` script that
   isn't included in this repo, so those two functions are currently
@@ -67,13 +68,12 @@ uv pip install --python .venv-qci/bin/python -r requirements-qci.txt
 export QCI_PYTHON="$PWD/.venv-qci/bin/python"
 ```
 
-Set `QCI_TOKEN` using your usual credential management. The SDK reads it
-from the environment; it is never placed in command arguments, request files,
-CSV provenance or diagnostic messages. `QCI_API_URL` optionally overrides
-the SDK's default service URL. The core environment sends coefficient JSON
-to [qci_worker.py](qci_worker.py) through stdin, then receives samples and a
-job receipt through stdout. The SDK is pinned to 5.0.3 and tested in its own
-CI job; it is not a core dependency.
+Set both `QCI_TOKEN` and `QCI_API_URL` using your usual credential management.
+`qci-client` 5.0.3 requires both environment variables; neither is placed in
+command arguments, request files, CSV provenance or diagnostic messages. The
+core environment sends coefficient JSON to [qci_worker.py](qci_worker.py)
+through stdin, then receives samples and a job receipt through stdout. The SDK
+is pinned to 5.0.3 and tested in its own CI job; it is not a core dependency.
 
 The [Dirac-3 integer protocol](https://quantumcomputinginc.com/learn/module/introduction-to-dirac-3/dirac-3-developer-beginner-guide)
 with `num_levels=[2,...,2]` represents binary variables. Each BQM linear or
@@ -107,8 +107,12 @@ are retained. QCI does not expose a reproducibility seed here.
 The worker submits once with no automatic job resubmission. On timeout it stops waiting,
 without cancelling the remote job, and reports its ID if the submission receipt
 arrived. A failure before that receipt can have an unknown submission outcome;
-inspect the QCI account before submitting again. HTTP request attempts use a 30-second
-timeout and `--qci-timeout` bounds the entire worker, including startup/upload.
+inspect the QCI account before submitting again. `run_benchmark.py` atomically
+writes completed rows to `--out` after each finished case (marking incomplete
+runs as partial in the CSV header), so a later timeout, error, or interrupt
+never discards earlier completed rows or job receipts. HTTP request attempts
+use a 30-second timeout and `--qci-timeout` bounds the entire worker, including
+startup/upload.
 The local limit of 474 binary variables follows the cloud guide's 949-level
 limit, and samples are limited to 1..100. These are input guards, not measured
 hardware capacity. Empty/constant objectives and SPIN BQMs are rejected locally.
