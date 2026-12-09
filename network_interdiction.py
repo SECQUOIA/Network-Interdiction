@@ -1301,14 +1301,18 @@ def qubo_verify_parameters(name, di_g, curr_λ, src_node, tgt_node, B=2, solver=
             sampleset = raw_sampleset = solve_bqm_qci(bqm, **(qci_options or {}))
         elif solver == 'qaoa':
             options = dict(qaoa_options or {})
-            if 'seed' in options:
+            if 'seed' in options or 'seed_transpiler' in options:
                 raise ValueError(
                     "pass QAOA seed via the 'seed' argument, not inside qaoa_options")
             engine = options.pop('engine', 'aer')
             if engine == 'ibm':
-                from qaoa_ibm import solve_bqm_ibm
-                sampleset = raw_sampleset = solve_bqm_ibm(
-                    bqm, seed_transpiler=0 if seed is None else seed, **options)
+                if options.pop('resume', False):
+                    from qaoa_ibm import retrieve_bqm_ibm
+                    sampleset = raw_sampleset = retrieve_bqm_ibm(bqm, **options)
+                else:
+                    from qaoa_ibm import solve_bqm_ibm
+                    sampleset = raw_sampleset = solve_bqm_ibm(
+                        bqm, seed_transpiler=0 if seed is None else seed, **options)
             elif engine == 'aer':
                 from solve_qubo_via_qaoa import solve_bqm_qaoa
                 sampleset = raw_sampleset = solve_bqm_qaoa(

@@ -432,17 +432,26 @@ def run_case(instance, B, curr_λ, exact_backend, solvers,
     if 'qaoa' in solvers:
         from solve_qubo_via_qaoa import validate_options
         options = dict(qaoa_options or {})
-        if 'seed' in options:
+        if 'seed' in options or 'seed_transpiler' in options:
             raise ValueError(
                 "pass QAOA seed via 'sa_seed' / '--seed', not inside qaoa_options")
         engine = options.pop('engine', 'aer')
         if engine == 'ibm':
-            from qaoa_ibm import validate_options as validate_ibm_options, is_local_backend
-            backend = options.pop('backend')
-            validate_ibm_options(seed_transpiler=0 if sa_seed is None else sa_seed, **options)
-            qubit_limit = min(options.get('max_qubits', 127), backend.num_qubits)
-            if is_local_backend(backend):
-                qubit_limit = min(qubit_limit, 24)
+            if not options.pop('resume', False):
+                from qaoa_ibm import (validate_options as validate_ibm_options,
+                                      is_local_backend, _validate_backend)
+                backend = options.pop('backend', None)
+                _validate_backend(backend)
+                validate_ibm_options(seed_transpiler=0 if sa_seed is None else sa_seed, **options)
+                if not is_local_backend(backend) and not options.get('allow_hardware', False):
+                    raise ValueError(
+                        'Refusing to submit a paid IBM Runtime hardware job without '
+                        'allow_hardware=True (--allow-ibm-hardware)')
+                qubit_limit = min(options.get('max_qubits', 127), backend.num_qubits)
+                if is_local_backend(backend):
+                    qubit_limit = min(qubit_limit, 24)
+            else:
+                qubit_limit = None
         elif engine == 'aer':
             validate_options(seed=0 if sa_seed is None else sa_seed, **options)
             qubit_limit = options.get('max_qubits', 24)
@@ -451,12 +460,13 @@ def run_case(instance, B, curr_λ, exact_backend, solvers,
         # Positive placeholders count actual compiled variables before dispatching
         # QAOA. If one case exceeds qubit_limit, skip only its QAOA pass so other
         # solvers/baselines on this row and remaining batch cases still complete.
-        sizing_bqm = ni.nip_to_qubo(B, di_g, src_node, tgt_node, 1, 2)
-        if len(sizing_bqm) > qubit_limit:
-            print(f'{instance} B={B}: compiled QUBO has {len(sizing_bqm)} '
-                  f'variables (> max_qubits={qubit_limit}); skipping QAOA pass '
-                  f'for this row', file=sys.stderr)
-            solvers = [s for s in solvers if s != 'qaoa']
+        if qubit_limit is not None:
+            sizing_bqm = ni.nip_to_qubo(B, di_g, src_node, tgt_node, 1, 2)
+            if len(sizing_bqm) > qubit_limit:
+                print(f'{instance} B={B}: compiled QUBO has {len(sizing_bqm)} '
+                      f'variables (> qubit_limit={qubit_limit}); skipping QAOA pass '
+                      f'for this row', file=sys.stderr)
+                solvers = [s for s in solvers if s != 'qaoa']
 
     row = {column: '' for column in CSV_COLUMNS}
     row.update({
@@ -634,10 +644,16 @@ def provenance_lines(args, solvers, baselines, rows=(), *, partial=False,
                      'QCI_device_usage_sec is rounded billable usage, not precise QPU time')
     if 'qaoa' in solvers:
         if args.qaoa_engine == 'ibm':
-            lines.append(f'QAOA: IBM Runtime fixed angles, backend={args.ibm_backend}, '
-                         f'p={args.qaoa_reps}, shots={args.qaoa_shots}, '
-                         f'max_qubits={args.qaoa_max_qubits}, transpiler seed={args.seed}; '
-                         'no angle optimization; hardware submission')
+            timeout_label = ('unlimited' if args.ibm_timeout == 0
+                             else f'{args.ibm_timeout}s')
+            lines.append(
+                f'QAOA: IBM Runtime fixed angles, backend={args.ibm_backend}, '
+                f'p={args.qaoa_reps}, shots={args.qaoa_shots}, '
+                f'max_qubits={args.qaoa_max_qubits}, max_depth={args.ibm_max_depth}, '
+                f'timeout={timeout_label}, max_execution_time={args.ibm_max_execution_time}s, '
+                f'theta={args.ibm_theta}, transpiler seed={args.seed}; '
+                'canonical variable/record order; no angle optimization; '
+                + ('resumed from saved receipt' if args.ibm_resume else 'hardware submission'))
             lines.append('QAOA_time_sec includes transpilation/submission/queue/results; '
                          'QAOA_metadata records job ID, routed resources and service usage '
                          '(accounting, not circuit duration); no automatic resubmission')
@@ -751,9 +767,23 @@ def main(argv=None):
                         help='2*p fixed angles in beta-then-gamma order, same normalized Hamiltonian')
     parser.add_argument('--ibm-max-depth', type=int, default=10000)
     parser.add_argument('--ibm-timeout', type=float, default=300,
-                        help='cooperative result-polling timeout; does not cancel remote jobs')
+                        help='cooperative result-polling timeout in seconds (0 = wait '
+                             'until completion without timing out queued jobs; does not '
+                             'cancel remote jobs)')
     parser.add_argument('--ibm-max-execution-time', type=int, default=300,
-                        help='service execution cap in seconds, excluding queue time')
+                        help='per-job service execution cap in seconds, excluding queue time')
+    parser.add_argument('--allow-ibm-hardware', action='store_true',
+                        help='explicit opt-in required to submit paid IBM Runtime hardware jobs')
+    parser.add_argument('--ibm-max-jobs', type=int, default=1,
+                        help='maximum IBM Runtime hardware jobs permitted in one CLI run (default: 1)')
+    parser.add_argument('--ibm-max-total-execution-time', type=int, default=300,
+                        help='cumulative IBM Runtime execution-time cap in seconds across all cases (default: 300)')
+    parser.add_argument('--ibm-dry-run', action='store_true',
+                        help='validate IBM options and planned job count/budget without connecting or submitting')
+    parser.add_argument('--ibm-receipt-dir',
+                        help='directory to persist durable IBM job receipt JSONs immediately after submission')
+    parser.add_argument('--ibm-resume',
+                        help='retrieve and score a previously submitted IBM job from its saved receipt JSON (single case)')
     parser.add_argument(
         '--baselines', type=parse_baselines, default='greedy,random',
         metavar='greedy[,random]',
@@ -790,13 +820,49 @@ def main(argv=None):
         try:
             if args.qaoa_engine == 'ibm':
                 from qaoa_ibm import validate_options as validate_ibm_options
-                if not args.ibm_backend:
-                    raise ValueError('--qaoa-engine ibm requires --ibm-backend')
-                qaoa_options = dict(theta=args.ibm_theta, reps=args.qaoa_reps,
-                    shots=args.qaoa_shots, max_qubits=args.qaoa_max_qubits,
-                    max_depth=args.ibm_max_depth, result_timeout_sec=args.ibm_timeout,
-                    max_execution_time_sec=args.ibm_max_execution_time)
-                validate_ibm_options(seed_transpiler=args.seed, **qaoa_options)
+                result_timeout = None if args.ibm_timeout == 0 else args.ibm_timeout
+                if args.ibm_resume:
+                    if len(args.cases) != 1:
+                        raise ValueError('--ibm-resume requires exactly one --case matching the saved receipt')
+                    if result_timeout is not None and (not math.isfinite(result_timeout) or result_timeout <= 0):
+                        raise ValueError('--ibm-timeout must be 0 or finite and positive')
+                    qaoa_options = dict(engine='ibm', resume=True,
+                                        receipt_path=args.ibm_resume,
+                                        result_timeout_sec=result_timeout)
+                else:
+                    if not args.ibm_backend:
+                        raise ValueError('--qaoa-engine ibm requires --ibm-backend')
+                    if args.ibm_max_jobs < 1:
+                        raise ValueError('--ibm-max-jobs must be >= 1')
+                    if args.ibm_max_total_execution_time < 1:
+                        raise ValueError('--ibm-max-total-execution-time must be >= 1')
+                    qaoa_options = dict(
+                        theta=args.ibm_theta, reps=args.qaoa_reps,
+                        shots=args.qaoa_shots, max_qubits=args.qaoa_max_qubits,
+                        max_depth=args.ibm_max_depth,
+                        result_timeout_sec=result_timeout,
+                        max_execution_time_sec=args.ibm_max_execution_time,
+                        allow_hardware=args.allow_ibm_hardware)
+                    validate_ibm_options(seed_transpiler=args.seed, **qaoa_options)
+                    planned_jobs = len(args.cases)
+                    planned_exec = planned_jobs * args.ibm_max_execution_time
+                    if planned_jobs > args.ibm_max_jobs:
+                        raise ValueError(
+                            f'IBM batch requests {planned_jobs} job(s), exceeding '
+                            f'--ibm-max-jobs={args.ibm_max_jobs}')
+                    if planned_exec > args.ibm_max_total_execution_time:
+                        raise ValueError(
+                            f'IBM batch worst-case execution budget {planned_exec}s '
+                            f'exceeds --ibm-max-total-execution-time={args.ibm_max_total_execution_time}s')
+                    if args.ibm_dry_run:
+                        print(f'IBM dry run OK: backend={args.ibm_backend}, '
+                              f'planned_jobs={planned_jobs}, shots={args.qaoa_shots}, '
+                              f'max_total_execution_time={planned_exec}s; no service contacted.')
+                        return 0
+                    if not args.allow_ibm_hardware:
+                        raise ValueError(
+                            'Refusing to submit paid IBM Runtime hardware jobs without '
+                            '--allow-ibm-hardware (use --ibm-dry-run to preflight)')
             else:
                 from solve_qubo_via_qaoa import validate_options
                 validate_options(seed=args.seed, **qaoa_options)
@@ -804,7 +870,11 @@ def main(argv=None):
             parser.error(str(error))
         if args.qaoa_engine == 'ibm':
             from qiskit_ibm_runtime import QiskitRuntimeService
-            qaoa_options.update(engine='ibm', backend=QiskitRuntimeService().backend(args.ibm_backend))
+            service = QiskitRuntimeService()
+            if args.ibm_resume:
+                qaoa_options['service'] = service
+            else:
+                qaoa_options.update(engine='ibm', backend=service.backend(args.ibm_backend))
     baselines = args.baselines if isinstance(args.baselines, list) else \
         parse_baselines(args.baselines)
     # One generator for the whole run, so a CSV is reproducible from its
@@ -816,14 +886,20 @@ def main(argv=None):
     commit = repo_commit()
     rows = []
     try:
-        for instance, B, curr_λ in args.cases:
+        for case_idx, (instance, B, curr_λ) in enumerate(args.cases):
             print(f'=== {instance} B={B} lambda={curr_λ} ===')
+            case_qaoa = dict(qaoa_options)
+            if ('qaoa' in solvers and args.qaoa_engine == 'ibm'
+                    and not args.ibm_resume and args.ibm_receipt_dir):
+                stem = os.path.splitext(os.path.basename(instance))[0]
+                case_qaoa['receipt_path'] = os.path.join(
+                    args.ibm_receipt_dir, f'ibm_receipt_{case_idx}_{stem}_B{B}.json')
             rows.append(run_case(instance, B, curr_λ, args.exact, solvers,
                                  args.max_exact_vars, baselines, rng,
                                  sa_seed=args.seed,
                                  gurobi_threads=args.gurobi_threads,
                                  qci_options=qci_options,
-                                 qaoa_options=qaoa_options))
+                                 qaoa_options=case_qaoa))
             # Flush completed rows atomically after every case so a later
             # timeout, error, or interrupt never discards finished work/receipts.
             write_csv(args.out, rows,

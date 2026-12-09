@@ -14,8 +14,12 @@ def test_offline_resource_provenance_and_counts():
     manifest = json.loads((ROOT/'results/ibm_snapshot_resources.manifest.json').read_text())
     assert hashlib.sha256(DATA.read_bytes()).hexdigest() == manifest['report_sha256']
     assert report['source_commit'] == manifest['source_commit']
+    assert report['source_sha256']
+    for path, digest in report['source_sha256'].items():
+        assert (ROOT / path).is_file()
+        assert len(digest) == 64 and all(c in '0123456789abcdef' for c in digest)
     assert len(report['rows']) == 28
-    assert report['packages']['qiskit-ibm-runtime'] == '0.50.0'
+    assert report['packages']['qiskit-ibm-runtime'].startswith('0.50.')
     for row in report['rows']:
         path = ROOT/row['instance']
         assert hashlib.sha256(path.read_bytes()).hexdigest() == row['input_sha256']
@@ -32,6 +36,7 @@ def test_offline_resource_provenance_and_counts():
             assert row['status'] == 'transpiled'
             assert row['num_qubits'] <= row['active_physical_qubits'] <= target
             assert len(row['variables']) == len(set(row['variables'])) == row['num_qubits']
+            assert row['variables'] == sorted(row['variables'])
             assert len(set(row['final_layout'])) == row['num_qubits']
             assert all(0 <= q < target for q in row['final_layout'])
             assert row['circuit_register_qubits'] == target

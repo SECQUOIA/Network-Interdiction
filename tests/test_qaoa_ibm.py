@@ -34,10 +34,14 @@ def bqm():
 
 @pytest.mark.parametrize('options', [dict(theta=[1]), dict(theta=[float('nan'), 1]),
     dict(theta=[1, 2], shots=0), dict(theta=[1, 2], max_depth=True),
-    dict(theta=[1, 2], result_timeout_sec=0), dict(theta=[1, 2], max_execution_time_sec=10801)])
+    dict(theta=[1, 2], result_timeout_sec=0), dict(theta=[1, 2], result_timeout_sec='10'),
+    dict(theta=[1, 2], poll_interval_sec=0), dict(theta=[1, 2], allow_hardware='yes'),
+    dict(theta=[1, 2], max_execution_time_sec=10801)])
 def test_invalid_controls_before_optional_import(options, bqm):
     with pytest.raises(ValueError):
         ibm.solve_bqm_ibm(bqm, backend=None, **options)
+    with pytest.raises(ValueError, match='backend'):
+        ibm.solve_bqm_ibm(bqm, backend=None, theta=[0.2, 0.4])
 
 
 def test_routed_counts_keep_logical_bit_order_and_original_energies(sdk, bqm, monkeypatch):
@@ -137,14 +141,21 @@ def test_shared_benchmark_uses_runtime_samples_and_exact_reference(sdk):
     assert row['QAOA_raw_samples'] == row['QAOA_pre_greedy_samples']
 
 
-def test_runtime_size_guard_precedes_exact_reference(sdk, monkeypatch):
+def test_runtime_size_guard_skips_oversized_case_without_aborting_batch(sdk, monkeypatch):
     from qiskit_ibm_runtime.fake_provider import FakeManilaV2
     import run_benchmark as rb
-    monkeypatch.setattr(rb, 'exact_reference', lambda *a: pytest.fail('reference dispatched'))
-    monkeypatch.setattr(rb, 'optimum_curve', lambda *a: pytest.fail('window dispatched'))
-    with pytest.raises(ValueError, match='1..5 variables'):
-        rb.run_case('testcases/tiny_a.flow', 1, 'auto', 'brute', ['qaoa'],
-            qaoa_options=dict(engine='ibm', backend=FakeManilaV2(), theta=[0.3, 0.7]))
+    monkeypatch.setattr(sdk, 'Sampler', lambda **k: pytest.fail('sampler dispatched'))
+    row = rb.run_case('testcases/tiny_a.flow', 1, 'auto', 'brute', ['qaoa'],
+        qaoa_options=dict(engine='ibm', backend=FakeManilaV2(), theta=[0.3, 0.7]))
+    assert row['Opt_NIP'] == 5
+    assert all(value == '' for key, value in row.items() if key.startswith('QAOA_'))
+    with pytest.raises(ValueError, match='qaoa_options'):
+        rb.run_case('testcases/tiny_a.flow', 1, 6, 'brute', ['qaoa'],
+            qaoa_options=dict(engine='ibm', backend=FakeManilaV2(), theta=[0.3, 0.7],
+                              seed_transpiler=1))
+    with pytest.raises(ValueError, match='backend'):
+        rb.run_case('testcases/tiny_a.flow', 1, 6, 'brute', ['qaoa'],
+            qaoa_options=dict(engine='ibm', theta=[0.3, 0.7]))
 
 
 def test_active_routing_qubits_guard_local_simulation(sdk, bqm, monkeypatch):
@@ -166,3 +177,220 @@ def test_cli_missing_angles_fails_before_service(sdk, monkeypatch, tmp_path):
                  '--qaoa-engine', 'ibm', '--ibm-backend', 'explicit-device',
                  '--out', str(tmp_path/'out.csv')])
     assert error.value.code == 2
+
+
+def test_hardware_spend_guards_refuse_without_opt_in_and_enforce_batch_caps(
+        sdk, bqm, monkeypatch, tmp_path):
+    from qiskit.providers.fake_provider import GenericBackendV2
+    import qiskit_ibm_runtime
+    import run_benchmark as rb
+
+    # GenericBackendV2 is recognized as local directly (not hardware).
+    generic = GenericBackendV2(5, coupling_map=[[i, i+1] for i in range(4)],
+                               basis_gates=['id', 'rz', 'sx', 'x', 'cx'],
+                               noise_info=False, seed=0)
+    assert ibm.is_local_backend(generic)
+
+    # Non-local mock hardware backend refused unless allow_hardware=True.
+    class FakeRemoteBackend:
+        name = 'ibm_mock_qpu'
+        num_qubits = 5
+        target = generic.target
+        coupling_map = generic.coupling_map
+        dt = None
+        @property
+        def operation_names(self): return generic.operation_names
+
+    remote = FakeRemoteBackend()
+    assert not ibm.is_local_backend(remote)
+    monkeypatch.setattr(sdk, 'Sampler', lambda **k: pytest.fail('hardware sampler dispatched'))
+    with pytest.raises(ValueError, match='allow_hardware'):
+        ibm.solve_bqm_ibm(bqm, backend=remote, theta=[0.2, 0.4])
+
+    # CLI refuses live IBM hardware without --allow-ibm-hardware, enforces
+    # --ibm-max-jobs and --ibm-max-total-execution-time, and supports --ibm-dry-run.
+    monkeypatch.setattr(qiskit_ibm_runtime, 'QiskitRuntimeService',
+                        lambda: pytest.fail('service contacted'))
+    base_cmd = ['--exact', 'brute', '--solvers', 'qaoa', '--qaoa-engine', 'ibm',
+                '--ibm-backend', 'ibm_mock_qpu', '--ibm-theta', '0.2', '0.4',
+                '--out', str(tmp_path / 'out.csv')]
+    with pytest.raises(SystemExit) as err:
+        rb.main(base_cmd + ['--case', 'testcases/tiny_a.flow:1:6'])
+    assert err.value.code == 2
+    with pytest.raises(SystemExit) as err:
+        rb.main(base_cmd + ['--allow-ibm-hardware', '--ibm-max-jobs', '1',
+                            '--case', 'testcases/tiny_a.flow:1:6',
+                            '--case', 'testcases/tiny_a.flow:1:6'])
+    assert err.value.code == 2
+    with pytest.raises(SystemExit) as err:
+        rb.main(base_cmd + ['--allow-ibm-hardware', '--ibm-max-jobs', '2',
+                            '--ibm-max-execution-time', '200',
+                            '--ibm-max-total-execution-time', '300',
+                            '--case', 'testcases/tiny_a.flow:1:6',
+                            '--case', 'testcases/tiny_a.flow:1:6'])
+    assert err.value.code == 2
+    assert rb.main(base_cmd + ['--ibm-dry-run', '--case', 'testcases/tiny_a.flow:1:6']) == 0
+
+
+def test_receipt_persistence_timeout_resume_and_transient_poll_retry(
+        sdk, bqm, monkeypatch, tmp_path):
+    from qiskit.providers.fake_provider import GenericBackendV2
+    from qiskit_aer import AerSimulator
+    import qiskit_ibm_runtime
+    import run_benchmark as rb
+
+    generic = GenericBackendV2(5, coupling_map=[[i, i+1] for i in range(4)],
+                               basis_gates=['id', 'rz', 'sx', 'x', 'cx'],
+                               noise_info=False, seed=0)
+    class FakeRemoteBackend:
+        name = 'ibm_mock_qpu'
+        num_qubits = 5
+        target = generic.target
+        coupling_map = generic.coupling_map
+        dt = None
+        @property
+        def operation_names(self): return generic.operation_names
+
+    remote = FakeRemoteBackend()
+    monkeypatch.setattr(ibm, 'prepare_circuit', lambda b, bk, **k: (
+        SimpleNamespace(name='isa'), ibm._canonical_variables(b),
+        {'backend': bk.name, 'num_qubits': len(b), 'variables': ibm._canonical_variables(b),
+         'transpile_time_sec': 0.01}))
+
+    # 1. Submit once, persist receipt, time out on slow queue, then resume via
+    # retrieve_bqm_ibm (tolerating a transient poll error) without resubmitting.
+    submits = []
+    poll_states = iter([False, False, False])
+    class SlowThenDoneJob:
+        def __init__(self, states, metrics_fn):
+            self._states = states
+            self._metrics_fn = metrics_fn
+        def job_id(self): return 'paid-job-42'
+        def in_final_state(self):
+            val = next(self._states)
+            if isinstance(val, Exception):
+                raise val
+            return val
+        def result(self):
+            return [SimpleNamespace(data=SimpleNamespace(
+                meas=SimpleNamespace(get_counts=lambda: {'001': 30, '101': 98})))]
+        def metrics(self):
+            return self._metrics_fn()
+
+    class MockSampler:
+        def __init__(self, **kwargs): pass
+        def run(self, pubs, shots):
+            submits.append(shots)
+            return SlowThenDoneJob(poll_states, lambda: {'usage': {'status': 'ok', 'seconds': 4}})
+
+    monkeypatch.setattr(sdk, 'Sampler', MockSampler)
+    receipt = tmp_path / 'receipt_42.json'
+    with pytest.raises(RuntimeError, match='paid-job-42') as err:
+        ibm.solve_bqm_ibm(bqm, backend=remote, theta=[0.2, 0.4], shots=128,
+                          result_timeout_sec=0.01, poll_interval_sec=0.005,
+                          allow_hardware=True, receipt_path=receipt)
+    assert len(submits) == 1
+    assert str(receipt) in str(err.value)
+    saved = json.loads(receipt.read_text())
+    assert saved['job_id'] == 'paid-job-42' and saved['status'] == 'submitted'
+
+    # Resume with transient poll exception followed by completion + metrics.
+    resume_states = iter([ConnectionError('transient 502'), True])
+    resume_job = SlowThenDoneJob(resume_states, lambda: {
+        'usage': {'status': 'final', 'seconds': 7, 'quantum_seconds': 3}})
+    service = SimpleNamespace(job=lambda jid: resume_job if jid == 'paid-job-42' else None)
+    recovered = ibm.retrieve_bqm_ibm(bqm, receipt_path=receipt, service=service,
+                                     result_timeout_sec=None, poll_interval_sec=0.001)
+    assert len(submits) == 1  # never resubmitted!
+    assert sum(recovered.record.num_occurrences) == 128
+    rmeta = recovered.info['qaoa_metadata']
+    assert rmeta['job_id'] == 'paid-job-42' and rmeta['execution'] == 'hardware'
+    assert rmeta['runtime_usage'] == {'status': 'final', 'seconds': 7, 'quantum_seconds': 3}
+    assert rmeta['usage_status'] == 'final'
+    assert json.loads(receipt.read_text())['status'] == 'completed'
+
+    # Metrics failure / None usage must not discard validated samples.
+    for metrics_fn, expected_status in [
+        (lambda: {'usage': None}, 'unavailable'),
+        (lambda: (_ for _ in ()).throw(RuntimeError('metrics 500')), 'unavailable'),
+    ]:
+        j = SlowThenDoneJob(iter([True]), metrics_fn)
+        s = ibm.retrieve_bqm_ibm(bqm, receipt_path=receipt, job=j, poll_interval_sec=0.001)
+        assert s.info['qaoa_metadata']['usage_status'] == expected_status
+        assert sum(s.record.num_occurrences) == 128
+
+    # End-to-end CLI --ibm-resume writes benchmark CSV from saved receipt without submitting.
+    tiny_g, tiny_s, tiny_t = rb.ni.read_flow_file('testcases/tiny_a.flow')
+    tiny_bqm = rb.ni.nip_to_qubo(1, tiny_g, tiny_s, tiny_t, 6, 7)
+    tiny_vars = ibm._canonical_variables(tiny_bqm)
+    best_sample = dimod.ExactSolver().sample(tiny_bqm).first.sample
+    bitstring = ''.join(str(int(best_sample[v])) for v in reversed(tiny_vars))
+    tiny_receipt = tmp_path / 'tiny_receipt.json'
+    tiny_receipt.write_text(json.dumps({
+        'schema': 1, 'status': 'submitted', 'job_id': 'paid-tiny-1',
+        'backend': 'ibm_mock_qpu', 'execution': 'hardware', 'shots': 64,
+        'variables': tiny_vars, 'metadata': {'backend': 'ibm_mock_qpu', 'num_qubits': len(tiny_vars),
+                                             'transpile_time_sec': 0.02}}))
+    tiny_job = SimpleNamespace(
+        job_id=lambda: 'paid-tiny-1',
+        in_final_state=lambda: True,
+        result=lambda: [SimpleNamespace(data=SimpleNamespace(
+            meas=SimpleNamespace(get_counts=lambda: {bitstring: 64})))],
+        metrics=lambda: {'usage': {'status': 'ok', 'seconds': 2}})
+    monkeypatch.setattr(qiskit_ibm_runtime, 'QiskitRuntimeService',
+                        lambda: SimpleNamespace(job=lambda jid: tiny_job))
+    out_csv = tmp_path / 'resumed.csv'
+    assert rb.main(['--exact', 'brute', '--solvers', 'qaoa', '--baselines', 'none',
+                    '--qaoa-engine', 'ibm', '--ibm-resume', str(tiny_receipt),
+                    '--ibm-timeout', '0', '--case', 'testcases/tiny_a.flow:1:6',
+                    '--out', str(out_csv)]) == 0
+    assert 'resumed from saved receipt' in out_csv.read_text()
+    assert 'paid-tiny-1' in out_csv.read_text()
+
+
+def test_canonical_variable_and_record_order_in_ibm_path(sdk, monkeypatch):
+    from qiskit_ibm_runtime.fake_provider import FakeManilaV2
+    backend = FakeManilaV2()
+    bqm1 = dimod.BQM({'last': -3, 'first': 1, 'middle': 2},
+                     {('last', 'first'): -5, ('first', 'middle'): 1.5}, 11, 'BINARY')
+    bqm2 = dimod.BQM({'first': 1, 'middle': 2, 'last': -3},
+                     {('middle', 'first'): 1.5, ('first', 'last'): -5}, 11, 'BINARY')
+    _, vars1, meta1 = ibm.prepare_circuit(bqm1, backend, theta=[0.2, 0.4], seed_transpiler=0)
+    _, vars2, meta2 = ibm.prepare_circuit(bqm2, backend, theta=[0.2, 0.4], seed_transpiler=0)
+    assert vars1 == vars2 == ['first', 'last', 'middle']
+    assert meta1['circuit_depth'] == meta2['circuit_depth']
+    assert meta1['two_qubit_gates'] == meta2['two_qubit_gates']
+    assert meta1['final_layout'] == meta2['final_layout']
+
+    # Permuted count-dict insertion orders yield identical SampleSet.record.
+    s1 = ibm._decode_counts_to_sampleset(bqm1, vars1, {'001': 10, '100': 10, '010': 20}, 40)
+    s2 = ibm._decode_counts_to_sampleset(bqm1, vars1, {'100': 10, '010': 20, '001': 10}, 40)
+    assert np.array_equal(s1.record, s2.record)
+
+
+def test_profile_ibm_resources_cli_handles_fit_too_wide_too_deep_and_cwd(sdk, tmp_path, monkeypatch):
+    from pathlib import Path
+    import profile_ibm_resources as prof
+    repo_root = Path(prof.__file__).resolve().parent
+    monkeypatch.chdir(tmp_path)  # verify CWD-independent git/source hashing
+    out_json = tmp_path / 'fit.json'
+    assert prof.main([
+        '--snapshot', 'sherbrooke', '--seed', '0', '--max-depth', '10000',
+        '--case', f'{repo_root / "testcases/tiny_a.flow"}:1:10',
+        '--case', f'{repo_root / "testcases/50.planarflow"}:5:10',
+        '--out', str(out_json)]) == 0
+    rep = json.loads(out_json.read_text())
+    assert [r['status'] for r in rep['rows']] == ['transpiled', 'too_wide']
+    assert rep['rows'][0]['variables'] == sorted(rep['rows'][0]['variables'])
+
+    out_deep = tmp_path / 'deep.json'
+    assert prof.main([
+        '--snapshot', 'sherbrooke', '--seed', '0', '--max-depth', '1',
+        '--case', f'{repo_root / "testcases/tiny_a.flow"}:1:10',
+        '--out', str(out_deep)]) == 0
+    assert json.loads(out_deep.read_text())['rows'][0]['status'] == 'too_deep'
+
+    with pytest.raises(SystemExit) as err:
+        prof.main(['--case', f'{repo_root / "testcases/tiny_a.flow"}:1:auto',
+                   '--out', str(tmp_path / 'bad.json')])
+    assert err.value.code == 2
