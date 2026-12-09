@@ -188,49 +188,62 @@ alongside core requirements; Qiskit/Aer remain optional for SA/QA/QCI.
 python run_benchmark.py --exact brute --solvers sa,qaoa --baselines greedy \
     --case testcases/tiny_a.flow:1:auto --seed 0 \
     --qaoa-reps 1 --qaoa-shots 2500 --qaoa-maxiter 20 \
-    --qaoa-max-qubits 24 --out results/sa_qaoa.csv
+    --qaoa-max-qubits 24 --qaoa-threads 1 --out results/sa_qaoa.csv
 ```
 
 `QAOA_NIP`, `QAOA_NIP_Greedy`, `QAOA_QUBO` and the raw/pre-greedy diagnostics
-follow the same column conventions as SA. QAOA records are distinct observed
-bitstrings with their shot counts; feasibility counts remain unweighted record
-counts, not success probabilities. No classical descent precedes repair.
-`QAOA_time_sec` includes imports, Hamiltonian/circuit construction, angle training
-and final shots. BQM construction and the shared exact reference are excluded;
-`QAOA_repair_time_sec` measures scoring/repair separately. `QAOA_metadata` retains
-angles in beta-then-gamma order, Hamiltonian scale, variable order, versions,
-seed, shots, evaluation count, resource limits and the build/train/sample wall
-times. Circuit depth and two-qubit gate count describe the existing logical
+follow the same column conventions as SA. QAOA uses canonical sorted BQM
+variable order, sorted Ising coupling order, deterministic single-threaded Aer
+execution by default (`--qaoa-threads 1`, pinning `max_parallel_threads`,
+`max_parallel_experiments=1`, and `max_parallel_shots=1`), and canonically
+ordered shot records (`(-count, bits)`) so results do not depend on Python hash
+seeds, dict order, or host CPU core count (on the same software stack). QAOA
+records are distinct observed bitstrings with their shot counts; feasibility
+counts remain unweighted record counts, not success probabilities. No classical
+descent precedes repair. `QAOA_time_sec` includes imports, Hamiltonian/circuit
+construction, angle training and final shots. BQM construction and the shared
+exact reference are excluded; `QAOA_repair_time_sec` measures scoring/repair
+separately. `QAOA_metadata` retains angles in beta-then-gamma order,
+Hamiltonian scale, canonical variable order, Aer thread settings, versions,
+seed, shots, evaluation count, resource limits and separate import/build/train/sample
+wall times. Circuit depth and two-qubit gate count describe the existing logical
 basis circuit with unconstrained connectivity, before measurement or device
 routing. They are not hardware depth or QPU timing.
 
-The sampler uses one linear-ramp start, `p=1`, 2500 shots and at most 100
-COBYLA evaluations by default. `--qaoa-maxiter` must be at least `2*p+2`,
-COBYLA's minimum; invalid controls and QUBOs beyond the selected limit fail
-before exact-reference work or simulator construction. This benchmark adapter
-caps statevectors at 24 qubits. The standalone modules below still support
-larger approximate MPS runs. An unselected pass or an empty strict lambda
-window leaves all QAOA columns empty. The existing plot still displays SA/QA
-series; QAOA comparison data is available in the CSV. No IBM account or hardware
-submission is involved; Runtime integration and device fitting remain under #17.
+The sampler uses one linear-ramp start, `p=1`, 2500 shots, `--qaoa-threads 1`,
+and at most 100 COBYLA evaluations by default. `--qaoa-maxiter` must be at
+least `2*p+2`, COBYLA's minimum; invalid controls fail fast before any case
+work. Direct calls to `solve_bqm_qaoa()` still raise `ValueError` for QUBOs
+exceeding `max_qubits` (hard ceiling 24 for statevectors). In multi-case
+`run_benchmark.py` batches, a case whose compiled QUBO exceeds
+`--qaoa-max-qubits` skips only its QAOA pass (leaving `QAOA_*` blank and
+recording the skip in CSV provenance) so other solvers/baselines on that row
+and remaining batch cases still complete. The standalone modules below still
+support larger approximate MPS runs. An unselected pass or an empty strict
+lambda window leaves all QAOA columns empty. The existing plot still displays
+SA/QA series; QAOA comparison data is available in the CSV. No IBM account or
+hardware submission is involved; Runtime integration and device fitting remain
+under #17.
 
 The [saved shared-run sample](results/shared_sa_qaoa.csv) and
-[manifest](results/shared_sa_qaoa.json) use seed 0, 2500 SA reads, 2500 Aer
-shots, `p=1` and 20 COBYLA evaluations on each of two tiny instances:
+[manifest](results/shared_sa_qaoa.json) use seed 0, `--qaoa-threads 1`, 2500 SA
+reads, 2500 Aer shots, `p=1` and 20 COBYLA evaluations on each of two tiny
+instances:
 
 | Case (budget) | Qubits | Exact / greedy / SA / QAOA flow | SA feasible records | QAOA feasible records | SA sampler seconds | QAOA adapter seconds |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `tiny_a` (1) | 14 | 5 | 20/20 | 16/20 | 0.512 | 0.544 |
-| `tiny_b` (2) | 21 | 5 | 20/20 | 16/20 | 0.649 | 14.544 |
+| `tiny_a` (1) | 14 | 5 | 20/20 | 16/20 | 0.410 | 0.805 |
+| `tiny_b` (2) | 21 | 5 | 20/20 | 16/20 | 0.543 | 12.164 |
 
 Both samplers reach the exact QUBO energy and optimal surviving flow before
 and after repair. The feasibility fractions count selected records only;
 SA can have repeated records while QAOA aggregates identical shot bitstrings.
 These are easy cases that greedy also solves, and single timings have different
-warmup histories: Qiskit imports are charged to the first QAOA call. They do not
-establish a speedup or an advantage. The 21-qubit case is the largest in this
-bounded sample, not a demonstrated simulator limit. All selected cuts are
-independently audited, and source/input hashes are pinned in the manifest.
+warmup histories: one-time Qiskit imports are charged to the first QAOA call's
+`import_time_sec` (separate from `build_time_sec`). They do not establish a
+speedup or an advantage. The 21-qubit case is the largest in this bounded
+sample, not a demonstrated simulator limit. All selected cuts are independently
+audited, and producing-commit source/input hashes are pinned in the manifest.
 
 
 The same QUBO the annealer samples can be solved with a penalty-QAOA, written
