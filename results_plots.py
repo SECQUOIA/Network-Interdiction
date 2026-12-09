@@ -557,3 +557,100 @@ def plot_decomposition(decomposition: pd.DataFrame,
     framed_legend(fig, handles, ncol=4, y=0.0)
     fig.tight_layout(rect=(0, 0.07, 1, 1))
     return fig
+
+
+# ── 6. LP relaxation and Lagrangian bounds ──────────────────────────────────
+# Plans compared in the time-against-gap figure:
+# label -> (flow column, time columns, colour, marker). Gurobi (time columns
+# None) is placed at its first optimal incumbent, as in section 2.
+BOUND_PLANS = {
+    GUROBI: ("Opt_NIP", None, C_GUROBI, "D"),
+    "LP round + repair": ("LP_Round_Repair", ["LP_time_sec", "LP_repair_time_sec"],
+                          "#CC79A7", "P"),
+    "Lagrangian best plan": ("Lagrangian_Feasible", ["Lagrangian_time_sec"],
+                             "#D55E00", "X"),
+    "Greedy from scratch": ("Greedy", ["Greedy_time_sec"], C_GREEDY, "s"),
+}
+
+
+def load_bounds() -> pd.DataFrame:
+    """
+    results/classical_bounds.csv: the LP relaxation, LP round + repair, the
+    Lagrangian search and greedy on the 27 large and 23 mid-size cases,
+    with each case's set and a label.
+    """
+    df = pd.read_csv(RESULTS / "classical_bounds.csv", comment="#")
+    df["set"] = np.where(df["instance"].str.startswith("testcases/mid/"),
+                         "mid-size", "large")
+    df["case"] = df["instance"].map(lambda path: Path(path).stem) \
+        + " B=" + df["B"].astype(str)
+    return df
+
+
+def bounds_summary(bounds: pd.DataFrame) -> pd.DataFrame:
+    """
+    Per method: what it gives, the cases where it equals the optimum f*, how
+    far it misses at worst (a bound falls below f*, a plan's flow lies above
+    it), and its median time. Both Lagrangian rows come from one search.
+    """
+    opt = bounds["Opt_NIP"]
+    lp_time = bounds["LP_time_sec"] + bounds["LP_repair_time_sec"]
+    rows = [
+        ("LP relaxation", "lower bound", bounds["LP_lower_bound"],
+         bounds["LP_time_sec"]),
+        ("Lagrangian search", "lower bound", bounds["Lagrangian_lower_bound"],
+         bounds["Lagrangian_time_sec"]),
+        ("LP round + repair", "plan", bounds["LP_Round_Repair"], lp_time),
+        ("Lagrangian search", "plan", bounds["Lagrangian_Feasible"],
+         bounds["Lagrangian_time_sec"]),
+        ("Greedy from scratch", "plan", bounds["Greedy"],
+         bounds["Greedy_time_sec"]),
+    ]
+    table = []
+    for method, gives, value, time in rows:
+        # Bounds are rounded down slightly; count within 1e-9 as equal.
+        miss = (value / opt - 1).abs()
+        table.append({"method": method, "gives": gives,
+                      "cases": int(value.notna().sum()),
+                      "equals_optimum": int((miss < 1e-9).sum()),
+                      "worst_miss_pct": 100 * miss.max(),
+                      "median_time_sec": time.median()})
+    return pd.DataFrame(table).set_index(["method", "gives"])
+
+
+def plot_bound_plans(bounds: pd.DataFrame) -> plt.Figure:
+    """
+    One row per method, one dot per case at the time its plan was found:
+    filled when the plan is optimal, hollow when it is not. Gurobi is at
+    its first optimal incumbent; the black lines are median times.
+    """
+    fig, ax = plt.subplots(figsize=(10.5, 4.6))
+    rng = np.random.default_rng(0)
+    labels = []
+    for row, (label, (column, times, colour, marker)) in enumerate(
+            BOUND_PLANS.items()):
+        time = (bounds.apply(utils.gurobi_time_to_optimum, axis=1)
+                if times is None else bounds[times].sum(axis=1))
+        optimal = (bounds[column] / bounds["Opt_NIP"] - 1).abs() < 1e-9
+        y = row + rng.uniform(-0.2, 0.2, len(bounds))
+        ax.scatter(time[optimal], y[optimal], s=40, color=colour,
+                   marker=marker, alpha=0.7, edgecolor="none")
+        ax.scatter(time[~optimal], y[~optimal], s=70, facecolor="white",
+                   edgecolor=colour, marker=marker, linewidth=1.6, zorder=3)
+        ax.plot([time.median()] * 2, [row - 0.32, row + 0.32], color="black",
+                linewidth=2.6, zorder=4)
+        labels.append(f"{label}\noptimal in {int(optimal.sum())} of {len(bounds)}")
+    ax.set_yticks(range(len(labels)), labels)
+    ax.set_ylim(len(labels) - 0.5, -0.5)
+    ax.set_xscale("log")
+    ax.set_xlabel("wall time until the plan is found (s)")
+    style_axes(ax, ygrid=False)
+    handles = [Line2D([], [], linestyle="", marker="o", color=C_REFERENCE,
+                      markersize=8, label="optimal plan"),
+               Line2D([], [], linestyle="", marker="o", markerfacecolor="white",
+                      markeredgecolor=C_REFERENCE, markeredgewidth=1.6,
+                      markersize=8, label="not optimal"),
+               Line2D([], [], color="black", linewidth=2.6, label="median time")]
+    framed_legend(fig, handles, ncol=3, y=0.0)
+    fig.tight_layout(rect=(0, 0.08, 1, 1))
+    return fig

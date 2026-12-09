@@ -673,7 +673,12 @@ one, as in the quantum-preconditioning notebook). Its sections:
    [qaoa_sample_quality.py](qaoa_sample_quality.py));
 4. MPS QAOA at 39–149 qubits ([results/qaoa_mid.csv](results/qaoa_mid.csv));
 5. decomposition of the large cases into four pieces or 156-qubit pieces
-   ([results/decomposition_large.csv](results/decomposition_large.csv)).
+   ([results/decomposition_large.csv](results/decomposition_large.csv));
+6. LP relaxation and Lagrangian lower bounds, LP round + repair and the
+   Lagrangian search's best plan on all 50 large and mid-size cases
+   ([results/classical_bounds.csv](results/classical_bounds.csv), from
+   `run_benchmark.py --exact gurobi --solvers none --baselines
+   greedy,lp,lagrangian`; its header records the exact command).
 
 The figures are drawn by [results_plots.py](results_plots.py) and saved to
 [figures/](figures/). They carry no titles; the notebook text states each

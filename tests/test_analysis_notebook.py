@@ -25,7 +25,8 @@ QAOA_CSV = os.path.join(RESULTS, 'qaoa_tiny.csv')
 SAMPLE_CSV = os.path.join(RESULTS, 'sample_results_sa.csv')
 SAVED_FIGURES = {'example_instances', 'problem_sizes', 'classical_gaps',
                  'time_vs_gap', 'qaoa_outcomes_depth', 'transfer_outcomes',
-                 'mid_qaoa', 'decomposition', 'qaoa_sample_quality'}
+                 'mid_qaoa', 'decomposition', 'qaoa_sample_quality',
+                 'lp_bounds'}
 
 
 def read(name):
@@ -176,6 +177,41 @@ def test_numbers_in_the_text_match_the_data(notebook_text, raw):
         gap=lambda d: d['flow'] / d['optimum'] - 1).groupby('rule')['gap'].median())
     assert medians.idxmin() == 'mincut'
     claims.append(f"(min-cut) leaves a median {medians.min():.0%} gap")
+    import results_plots
+    bounds = read('classical_bounds.csv')
+    opt = bounds['Opt_NIP']
+    lp_exact = (bounds['LP_lower_bound'] / opt - 1).abs() < 1e-9
+    lagrangian_exact = (bounds['Lagrangian_lower_bound'] / opt - 1).abs() < 1e-9
+    assert (lp_exact == lagrangian_exact).all()
+    claims.append(f"The LP bound equals the optimum in {lp_exact.sum()} of the "
+                  f"{len(bounds)} cases")
+    assert (bounds['LP_Round_Repair'] == opt).all()
+    lp_time = bounds['LP_time_sec'] + bounds['LP_repair_time_sec']
+    claims.append(f"LP round + repair finds the optimal plan in all {len(bounds)} "
+                  f"cases, with a median time of {lp_time.median():.3f} s")
+    claims.append(f"Greedy is optimal in {(bounds['Greedy'] == opt).sum()} of the "
+                  f"{len(bounds)} and takes a median "
+                  f"{bounds['Greedy_time_sec'].median():.1f} s")
+    short = bounds[~lp_exact]
+    assert len(short) == 1
+    case = short.iloc[0]
+    # It is the one case section 2 skips for want of a valid penalty lambda.
+    skipped = raw[raw['SA_NIP_Greedy'].isna()]
+    assert list(zip(skipped['instance'], skipped['B'])) == [(case['instance'], case['B'])]
+    claims.append(f"The one case where the bounds fall short is "
+                  f"{results_plots.short_name(case['instance'])} with B = {case['B']}, "
+                  "the case with no valid penalty λ in section 2")
+    claims.append(f"the LP bound is {case['LP_lower_bound']:.2f} and the Lagrangian "
+                  f"bound {case['Lagrangian_lower_bound']:.2f}, against an optimum of "
+                  f"{case['Opt_NIP']:.0f} "
+                  f"({1 - case['LP_lower_bound'] / case['Opt_NIP']:.1%} short)")
+    cuts = {item['num_interdicted']
+            for item in json.loads(case['Lagrangian_iterations'])}
+    within = max(c for c in cuts if c <= case['B'])
+    beyond = min(c for c in cuts if c > case['B'])
+    claims.append(f"jumps from {within}-arc plans straight to {beyond}-arc plans")
+    claims.append(f"leaves flow {case['Lagrangian_Feasible']:.0f}, a "
+                  f"{case['Lagrangian_Feasible'] / case['Opt_NIP'] - 1:.0%} gap")
     for claim in claims:
         assert claim in notebook_text, claim
 
@@ -374,6 +410,74 @@ def test_decomposition_medians(namespace, raw):
                            / sub.loc[sub['rule'] == rule, 'optimum'] - 1).median()
                     for rule in rules] + [greedy]
         np.testing.assert_allclose([line.get_ydata()[0] for line in ax.lines], expected)
+
+
+def test_bounds_csv_matches_the_large_and_mid_results(raw):
+    """classical_bounds.csv re-solved the same 50 cases: its optima and greedy
+    flows must agree with the two CSVs the rest of the notebook reads."""
+    bounds = read('classical_bounds.csv')
+    mid = read('mid_instances.csv')
+    columns = ['instance', 'B', 'Opt_NIP', 'Greedy']
+    reference = pandas.concat([raw[columns], mid[columns]], ignore_index=True)
+    merged = bounds.merge(reference, on=['instance', 'B'], suffixes=('', '_ref'),
+                          validate='one_to_one')
+    assert len(merged) == len(bounds) == len(reference) == 50
+    assert (merged['Opt_NIP'] == merged['Opt_NIP_ref']).all()
+    assert (merged['Greedy'] == merged['Greedy_ref']).all()
+    # Bounds never exceed the optimum and plans never beat it.
+    opt = bounds['Opt_NIP']
+    assert (bounds['LP_lower_bound'] <= opt).all()
+    assert (bounds['Lagrangian_lower_bound'] <= opt * (1 + 1e-9)).all()
+    for column in ('LP_Round_Repair', 'Lagrangian_Feasible', 'Greedy'):
+        assert (bounds[column] >= opt).all()
+    assert bounds['Bound_conflicts'].isna().all()
+
+
+def test_bound_summary_counts(namespace):
+    bounds = read('classical_bounds.csv')
+    summary = namespace['bound_summary']
+    opt = bounds['Opt_NIP']
+    lagrangian_time = bounds['Lagrangian_time_sec']
+    rows = [(('LP relaxation', 'lower bound'), 'LP_lower_bound', bounds['LP_time_sec']),
+            (('Lagrangian search', 'lower bound'), 'Lagrangian_lower_bound',
+             lagrangian_time),
+            (('LP round + repair', 'plan'), 'LP_Round_Repair',
+             bounds['LP_time_sec'] + bounds['LP_repair_time_sec']),
+            (('Lagrangian search', 'plan'), 'Lagrangian_Feasible', lagrangian_time),
+            (('Greedy from scratch', 'plan'), 'Greedy', bounds['Greedy_time_sec'])]
+    assert list(summary.index) == [key for key, _, _ in rows]
+    for key, column, time in rows:
+        miss = (bounds[column] / opt - 1).abs()
+        assert summary.loc[key, 'cases'] == bounds[column].notna().sum()
+        assert summary.loc[key, 'equals_optimum'] == (miss < 1e-9).sum()
+        assert summary.loc[key, 'worst_miss_pct'] == pytest.approx(100 * miss.max())
+        assert summary.loc[key, 'median_time_sec'] == pytest.approx(time.median())
+
+
+def test_bound_plan_rows(namespace):
+    """Each method's row holds one dot per case at its time, filled when the
+    plan is optimal; the black line is the median time."""
+    bounds = read('classical_bounds.csv')
+    opt = bounds['Opt_NIP']
+    found = np.array([next(t for t, flow in json.loads(trajectory) if flow == o)
+                      for trajectory, o in zip(bounds['Gurobi_trajectory'], opt)])
+    plans = [('Opt_NIP', found),
+             ('LP_Round_Repair',
+              (bounds['LP_time_sec'] + bounds['LP_repair_time_sec']).to_numpy()),
+             ('Lagrangian_Feasible', bounds['Lagrangian_time_sec'].to_numpy()),
+             ('Greedy', bounds['Greedy_time_sec'].to_numpy())]
+    ax = namespace['fig_bounds'].axes[0]
+    assert len(ax.collections) == 2 * len(plans) and len(ax.lines) == len(plans)
+    labels = [label.get_text() for label in ax.get_yticklabels()]
+    for row, (column, time) in enumerate(plans):
+        optimal = (bounds[column] == opt).to_numpy()
+        filled = ax.collections[2 * row].get_offsets()
+        hollow = ax.collections[2 * row + 1].get_offsets()
+        np.testing.assert_allclose(filled[:, 0], time[optimal])
+        np.testing.assert_allclose(hollow[:, 0], time[~optimal])
+        assert (np.abs(np.concatenate([filled[:, 1], hollow[:, 1]]) - row) <= 0.2).all()
+        assert ax.lines[row].get_xdata()[0] == pytest.approx(np.median(time))
+        assert labels[row].endswith(f'optimal in {optimal.sum()} of {len(bounds)}')
 
 
 # ── helpers kept from the earlier notebook ──────────────────────────────────
