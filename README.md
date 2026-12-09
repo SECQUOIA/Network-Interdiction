@@ -745,3 +745,20 @@ The other variables keep X mixing and a cut-link penalty. See the
 `run_xy_comparison.py` compares it with penalty QAOA and SA using the same
 original MILP references and shot/repair scorer. This is a simulator feature;
 IBM Runtime remains on the existing penalty ansatz.
+
+### Certified squared penalties and Lean arithmetic lemmas
+
+The linear model remains the default. `certified_squared_qubo()` in
+[`certified_penalties.py`](certified_penalties.py) offers an explicit alternative:
+λ=β=1+sum(capacities) guarantees exact-budget feasibility for integer-capacity
+instances, including budgets with an empty linear window. It adds all pairwise
+interdiction couplings, so it trades sparse structure for an unconditional
+sufficient encoding. The [derivation and Lean project](proofs/README.md) explain
+the formalization boundary explicitly: `proofs/NIPPenalties.lean` machine-checks
+the local single-arc Boolean identities and abstract real-arithmetic/secant
+lemmas (dual-exchange inequality, strict linear window vs. exposed lower support,
+squared cardinality gap, and simultaneous separation), while the graph, cut,
+multi-arc QUBO sum, and compilation bridges are prose derivations corroborated by
+exhaustive small-graph tests in `tests/test_certified_penalties.py`. The helper
+validates integer capacities and the binary64 coefficient-mass range; arbitrary
+hand-chosen coefficients carry no certificate.
