@@ -38,9 +38,11 @@ def main(argv=None):
         parser.error(str(error))
     from qiskit_ibm_runtime.fake_provider import FakeSherbrooke, FakeTorino
     classes = {'sherbrooke': FakeSherbrooke, 'torino': FakeTorino}
+    root = Path(__file__).resolve().parent
     report = {
-        'source_commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(),
-        'source_sha256': {name: hashlib.sha256(Path(name).read_bytes()).hexdigest() for name in
+        'source_commit': subprocess.check_output(
+            ['git', 'rev-parse', 'HEAD'], cwd=str(root), text=True).strip(),
+        'source_sha256': {name: hashlib.sha256((root / name).read_bytes()).hexdigest() for name in
                          ('profile_ibm_resources.py', 'qaoa_ibm.py', 'qaoa_common.py',
                           'qaoa_qiskit.py', 'solve_qubo_via_qaoa.py', 'network_interdiction.py',
                           'run_benchmark.py')},
@@ -75,15 +77,22 @@ def main(argv=None):
             if len(bqm) > backend.num_qubits:
                 row.update(status='too_wide', target_qubits=backend.num_qubits)
             else:
-                circuit, _, meta = prepare_circuit(bqm, backend, theta=[0.25, 0.5],
-                    seed_transpiler=args.seed, max_qubits=backend.num_qubits, max_depth=args.max_depth)
-                # Audit the actual target instructions, including directionality.
-                for item in circuit.data:
-                    if item.operation.name != 'barrier' and not backend.target.instruction_supported(
-                            operation_name=item.operation.name,
-                            qargs=tuple(circuit.find_bit(q).index for q in item.qubits)):
-                        raise RuntimeError('transpiled circuit contains an unsupported target instruction')
-                row.update(status='transpiled', **meta)
+                try:
+                    circuit, _, meta = prepare_circuit(bqm, backend, theta=[0.25, 0.5],
+                        seed_transpiler=args.seed, max_qubits=backend.num_qubits, max_depth=args.max_depth)
+                except ValueError as error:
+                    if 'routed depth' not in str(error):
+                        raise
+                    row.update(status='too_deep', target_qubits=backend.num_qubits,
+                               max_depth=args.max_depth, refusal_reason=str(error))
+                else:
+                    # Audit the actual target instructions, including directionality.
+                    for item in circuit.data:
+                        if item.operation.name != 'barrier' and not backend.target.instruction_supported(
+                                operation_name=item.operation.name,
+                                qargs=tuple(circuit.find_bit(q).index for q in item.qubits)):
+                            raise RuntimeError('transpiled circuit contains an unsupported target instruction')
+                    row.update(status='transpiled', **meta)
             row['preparation_wall_time_sec'] = time.perf_counter()-start
             report['rows'].append(row)
             args.out.write_text(json.dumps(report, indent=2)+'\n')

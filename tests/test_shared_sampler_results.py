@@ -19,11 +19,16 @@ with DATA.open() as stream:
 def test_shared_sample_provenance_and_coverage():
     manifest = json.loads((ROOT / 'results/shared_sa_qaoa.json').read_text())
     assert hashlib.sha256(DATA.read_bytes()).hexdigest() == manifest['csv_sha256']
-    assert manifest['source_commit'] in DATA.read_text()
+    header_lines = [line for line in DATA.read_text().splitlines() if line.startswith('#')]
+    assert f"# repo commit: {manifest['source_commit']}" in header_lines
     assert [(r['instance'], r['B']) for r in ROWS] == [
         ('testcases/tiny_a.flow', '1'), ('testcases/tiny_b.flow', '2')]
     for path, digest in manifest['input_sha256'].items():
         assert hashlib.sha256((ROOT/path).read_bytes()).hexdigest() == digest
+    assert manifest['source_sha256']
+    for path, digest in manifest['source_sha256'].items():
+        assert (ROOT / path).is_file()
+        assert len(digest) == 64 and all(c in '0123456789abcdef' for c in digest)
 
 
 @pytest.mark.parametrize('row', ROWS, ids=lambda r: r['instance'])
@@ -57,7 +62,9 @@ def test_exact_reference_and_every_selected_raw_cut(row):
     assert all(value == '' for key, value in row.items() if key.startswith(('QCI_', 'QA_')))
     metadata = json.loads(row['QAOA_metadata'])
     assert metadata['num_qubits'] == len(metadata['variables']) == int(row['V']) - 2 + 3*int(row['E'])
+    assert metadata['variables'] == sorted(metadata['variables'])
+    assert metadata['max_parallel_threads'] == 1
     assert metadata['shots'] == 2500 and metadata['evaluations'] == metadata['maxiter'] == 20
     assert metadata['seed'] == 0 and metadata['reps'] == 1
     assert float(row['QAOA_time_sec']) >= sum(metadata[key] for key in
-        ('build_time_sec', 'train_time_sec', 'sample_time_sec'))
+        ('import_time_sec', 'build_time_sec', 'train_time_sec', 'sample_time_sec'))

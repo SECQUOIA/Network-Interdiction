@@ -28,9 +28,10 @@ You'll also need:
   the `dwave-ocean-sdk`, or set the `DWAVE_API_TOKEN` env var. The `sa`
   (simulated annealing, `dwave-neal`) path needs no credentials and is what
   `main()` uses by default.
-- **A QCI token and separate SDK environment**, only for the optional `qci`
-  pass. Set `QCI_TOKEN` in your environment and `QCI_PYTHON` to that
-  environment's Python; see [Dirac-3 setup](#qci-dirac-3-bqm-backend) below.
+- **A QCI token, API URL, and separate SDK environment**, only for the optional
+  `qci` pass. Set `QCI_TOKEN` and `QCI_API_URL` in your environment and
+  `QCI_PYTHON` to that environment's Python; see
+  [Dirac-3 setup](#qci-dirac-3-bqm-backend) below.
 - **Julia is not required.** `solve_nip_qubo` and
   `solve_nip_qubo_repair_once_end` call out to a `nip_cubic.jl` script that
   isn't included in this repo, so those two functions are currently
@@ -67,13 +68,12 @@ uv pip install --python .venv-qci/bin/python -r requirements-qci.txt
 export QCI_PYTHON="$PWD/.venv-qci/bin/python"
 ```
 
-Set `QCI_TOKEN` using your usual credential management. The SDK reads it
-from the environment; it is never placed in command arguments, request files,
-CSV provenance or diagnostic messages. `QCI_API_URL` optionally overrides
-the SDK's default service URL. The core environment sends coefficient JSON
-to [qci_worker.py](qci_worker.py) through stdin, then receives samples and a
-job receipt through stdout. The SDK is pinned to 5.0.3 and tested in its own
-CI job; it is not a core dependency.
+Set both `QCI_TOKEN` and `QCI_API_URL` using your usual credential management.
+`qci-client` 5.0.3 requires both environment variables; neither is placed in
+command arguments, request files, CSV provenance or diagnostic messages. The
+core environment sends coefficient JSON to [qci_worker.py](qci_worker.py)
+through stdin, then receives samples and a job receipt through stdout. The SDK
+is pinned to 5.0.3 and tested in its own CI job; it is not a core dependency.
 
 The [Dirac-3 integer protocol](https://quantumcomputinginc.com/learn/module/introduction-to-dirac-3/dirac-3-developer-beginner-guide)
 with `num_levels=[2,...,2]` represents binary variables. Each BQM linear or
@@ -107,8 +107,12 @@ are retained. QCI does not expose a reproducibility seed here.
 The worker submits once with no automatic job resubmission. On timeout it stops waiting,
 without cancelling the remote job, and reports its ID if the submission receipt
 arrived. A failure before that receipt can have an unknown submission outcome;
-inspect the QCI account before submitting again. HTTP request attempts use a 30-second
-timeout and `--qci-timeout` bounds the entire worker, including startup/upload.
+inspect the QCI account before submitting again. `run_benchmark.py` atomically
+writes completed rows to `--out` after each finished case (marking incomplete
+runs as partial in the CSV header), so a later timeout, error, or interrupt
+never discards earlier completed rows or job receipts. HTTP request attempts
+use a 30-second timeout and `--qci-timeout` bounds the entire worker, including
+startup/upload.
 The local limit of 474 binary variables follows the cloud guide's 949-level
 limit, and samples are limited to 1..100. These are input guards, not measured
 hardware capacity. Empty/constant objectives and SPIN BQMs are rejected locally.
@@ -184,50 +188,62 @@ alongside core requirements; Qiskit/Aer remain optional for SA/QA/QCI.
 python run_benchmark.py --exact brute --solvers sa,qaoa --baselines greedy \
     --case testcases/tiny_a.flow:1:auto --seed 0 \
     --qaoa-reps 1 --qaoa-shots 2500 --qaoa-maxiter 20 \
-    --qaoa-max-qubits 24 --out results/sa_qaoa.csv
+    --qaoa-max-qubits 24 --qaoa-threads 1 --out results/sa_qaoa.csv
 ```
 
 `QAOA_NIP`, `QAOA_NIP_Greedy`, `QAOA_QUBO` and the raw/pre-greedy diagnostics
-follow the same column conventions as SA. QAOA records are distinct observed
-bitstrings with their shot counts; feasibility counts remain unweighted record
-counts, not success probabilities. No classical descent precedes repair.
-`QAOA_time_sec` includes imports, Hamiltonian/circuit construction, angle training
-and final shots. BQM construction and the shared exact reference are excluded;
-`QAOA_repair_time_sec` measures scoring/repair separately. `QAOA_metadata` retains
-angles in beta-then-gamma order, Hamiltonian scale, variable order, versions,
-seed, shots, evaluation count, resource limits and the build/train/sample wall
-times. Circuit depth and two-qubit gate count describe the existing logical
+follow the same column conventions as SA. QAOA uses canonical sorted BQM
+variable order, sorted Ising coupling order, deterministic single-threaded Aer
+execution by default (`--qaoa-threads 1`, pinning `max_parallel_threads`,
+`max_parallel_experiments=1`, and `max_parallel_shots=1`), and canonically
+ordered shot records (`(-count, bits)`) so results do not depend on Python hash
+seeds, dict order, or host CPU core count (on the same software stack). QAOA
+records are distinct observed bitstrings with their shot counts; feasibility
+counts remain unweighted record counts, not success probabilities. No classical
+descent precedes repair. `QAOA_time_sec` includes imports, Hamiltonian/circuit
+construction, angle training and final shots. BQM construction and the shared
+exact reference are excluded; `QAOA_repair_time_sec` measures scoring/repair
+separately. `QAOA_metadata` retains angles in beta-then-gamma order,
+Hamiltonian scale, canonical variable order, Aer thread settings, versions,
+seed, shots, evaluation count, resource limits and separate import/build/train/sample
+wall times. Circuit depth and two-qubit gate count describe the existing logical
 basis circuit with unconstrained connectivity, before measurement or device
 routing. They are not hardware depth or QPU timing.
 
-The sampler uses one linear-ramp start, `p=1`, 2500 shots and at most 100
-COBYLA evaluations by default. `--qaoa-maxiter` must be at least `2*p+2`,
-COBYLA's minimum; invalid controls and QUBOs beyond the selected limit fail
-before exact-reference work or simulator construction. This benchmark adapter
-caps statevectors at 24 qubits. The standalone modules below still support
-larger approximate MPS runs. An unselected pass or an empty strict lambda
-window leaves all QAOA columns empty. The existing plot still displays SA/QA
-series; QAOA comparison data is available in the CSV. No IBM account or hardware
-submission is involved in this default Aer path. The optional IBM path below
-uses the same result columns and reference scoring.
+The sampler uses one linear-ramp start, `p=1`, 2500 shots, `--qaoa-threads 1`,
+and at most 100 COBYLA evaluations by default. `--qaoa-maxiter` must be at
+least `2*p+2`, COBYLA's minimum; invalid controls fail fast before any case
+work. Direct calls to `solve_bqm_qaoa()` still raise `ValueError` for QUBOs
+exceeding `max_qubits` (hard ceiling 24 for statevectors). In multi-case
+`run_benchmark.py` batches, a case whose compiled QUBO exceeds
+`--qaoa-max-qubits` skips only its QAOA pass (leaving `QAOA_*` blank and
+recording the skip in CSV provenance) so other solvers/baselines on that row
+and remaining batch cases still complete. The standalone modules below still
+support larger approximate MPS runs. An unselected pass or an empty strict
+lambda window leaves all QAOA columns empty. The existing plot still displays
+SA/QA series; QAOA comparison data is available in the CSV. No IBM account or
+hardware submission is involved in this default Aer path. The optional IBM path
+below uses the same result columns and reference scoring.
 
 The [saved shared-run sample](results/shared_sa_qaoa.csv) and
-[manifest](results/shared_sa_qaoa.json) use seed 0, 2500 SA reads, 2500 Aer
-shots, `p=1` and 20 COBYLA evaluations on each of two tiny instances:
+[manifest](results/shared_sa_qaoa.json) use seed 0, `--qaoa-threads 1`, 2500 SA
+reads, 2500 Aer shots, `p=1` and 20 COBYLA evaluations on each of two tiny
+instances:
 
 | Case (budget) | Qubits | Exact / greedy / SA / QAOA flow | SA feasible records | QAOA feasible records | SA sampler seconds | QAOA adapter seconds |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `tiny_a` (1) | 14 | 5 | 20/20 | 16/20 | 0.512 | 0.544 |
-| `tiny_b` (2) | 21 | 5 | 20/20 | 16/20 | 0.649 | 14.544 |
+| `tiny_a` (1) | 14 | 5 | 20/20 | 16/20 | 0.414 | 0.842 |
+| `tiny_b` (2) | 21 | 5 | 20/20 | 16/20 | 0.541 | 12.777 |
 
 Both samplers reach the exact QUBO energy and optimal surviving flow before
 and after repair. The feasibility fractions count selected records only;
 SA can have repeated records while QAOA aggregates identical shot bitstrings.
 These are easy cases that greedy also solves, and single timings have different
-warmup histories: Qiskit imports are charged to the first QAOA call. They do not
-establish a speedup or an advantage. The 21-qubit case is the largest in this
-bounded sample, not a demonstrated simulator limit. All selected cuts are
-independently audited, and source/input hashes are pinned in the manifest.
+warmup histories: one-time Qiskit imports are charged to the first QAOA call's
+`import_time_sec` (separate from `build_time_sec`). They do not establish a
+speedup or an advantage. The 21-qubit case is the largest in this bounded
+sample, not a demonstrated simulator limit. All selected cuts are independently
+audited, and producing-commit source/input hashes are pinned in the manifest.
 
 ### IBM Runtime and offline routing
 
@@ -251,31 +267,54 @@ python run_benchmark.py --exact brute --solvers qaoa --baselines greedy \
     --case testcases/tiny_a.flow:1:7.5 --qaoa-engine ibm \
     --ibm-backend YOUR_DEVICE --ibm-theta 0.441105168324448 -0.6094963505585733 \
     --qaoa-reps 1 --qaoa-shots 2500 --qaoa-max-qubits 24 \
-    --ibm-max-depth 10000 --ibm-timeout 300 --ibm-max-execution-time 300 \
+    --ibm-max-depth 10000 --ibm-timeout 0 --ibm-max-execution-time 300 \
+    --ibm-max-jobs 1 --ibm-max-total-execution-time 300 \
+    --ibm-receipt-dir receipts --allow-ibm-hardware \
     --out results/ibm.csv
 ```
 
-**That command submits a hardware job.** The example angles are the saved
-`tiny_a`, lambda 7.5 Aer angles; they are not asserted to work well on a device.
-`--qaoa-maxiter` applies only to Aer. `--seed` seeds the IBM transpiler, not QPU
-measurements. Runtime jobs disable gate/measurement twirling and dynamical
-decoupling for a direct sampled-circuit comparison. `QAOA_time_sec` includes
-transpilation, client preparation, submission, queue and results; it excludes
-exact references/BQM construction and does not include earlier angle training.
-`QAOA_metadata` retains the job ID, execution mode, angles, target width,
+**That command submits a paid hardware job only when `--allow-ibm-hardware` is
+explicitly supplied.** Without `--allow-ibm-hardware` (or `allow_hardware=True`
+in `solve_bqm_ibm()`), live non-local hardware submissions are refused before
+contacting IBM Runtime; use `--ibm-dry-run` to validate options, planned job
+count (`--ibm-max-jobs`, default 1), and cumulative execution cap
+(`--ibm-max-total-execution-time`, default 300 s) without connecting. The
+example angles are the saved `tiny_a`, lambda 7.5 Aer angles; they are not
+asserted to work well on a device. Variables, Ising couplings, and shot records
+are canonically ordered (matching PR #21's Aer path). `--qaoa-maxiter` applies
+only to Aer. `--seed` seeds the IBM transpiler, not QPU measurements. Runtime
+jobs disable gate/measurement twirling and dynamical decoupling for a direct
+sampled-circuit comparison. `QAOA_time_sec` includes transpilation, client
+preparation, submission, queue and results; it excludes exact references/BQM
+construction and does not include earlier angle training. `QAOA_metadata`
+retains the job ID, execution mode, angles, canonical variables, target width,
 active physical qubits, layout, routed depth/gate counts, stage times and SDK
 versions. Service usage fields retain their original names and status: they
 measure service accounting, not bare circuit duration. Missing usage stays
 unmeasured; local SDK placeholder zeros are not reported as QPU timings.
 
-Width is checked before reference solves, routed depth before submission, and
-local simulation is capped at 24 logical **and active routed** qubits. The result
-deadline is cooperative: an individual SDK/network call can overrun it. A timeout
-or malformed result reports the known job ID without cancelling or resubmitting;
-inspect that job before retrying. The separate service execution cap excludes
-queue time. No live account or hardware was used to validate this implementation.
-Tests use actual SDK [local mode](https://quantum.cloud.ibm.com/docs/en/guides/local-testing-mode)
-with Aer and a bundled fake backend, while forbidding HTTP requests.
+Direct calls to `solve_bqm_ibm()` raise `ValueError` for oversized BQMs or
+excessive routed depth before submission, and local simulation is capped at 24
+logical **and active routed** qubits. In multi-case `run_benchmark.py` batches,
+a case whose compiled QUBO exceeds the binding qubit limit skips only its QAOA
+pass (matching Aer) so other solvers/baselines and remaining cases complete.
+For live CLI hardware runs, durable uniquely named receipt JSONs (including
+the job ID, canonical variables, and BQM SHA-256 digest) are always written
+atomically immediately after submission — defaulting to
+`<dirname(--out)>/ibm_receipts` unless `--ibm-receipt-dir` overrides the
+directory — so repeated runs never overwrite prior paid receipts. Remote
+polling backs off from 5 s up to 30 s, tolerates up to 10 consecutive transient
+status-poll errors before failing cleanly (preserving the job ID and receipt),
+and `--ibm-timeout` defaults to `0` (`result_timeout_sec=None`) so queued paid
+jobs wait without timing out locally. A finite timeout, poll-error limit, or
+interrupt never cancels or resubmits the remote job; retrieve and score
+completed paid jobs later via `retrieve_bqm_ibm()` or
+`run_benchmark.py --qaoa-engine ibm --ibm-resume <receipt.json>`.
+The separate service execution cap excludes queue time. No live account or
+hardware was used to validate this implementation. Tests use actual SDK
+[local mode](https://quantum.cloud.ibm.com/docs/en/guides/local-testing-mode)
+with Aer, `GenericBackendV2`, and a bundled fake backend, plus mocked non-local
+backends, while forbidding HTTP requests.
 
 [profile_ibm_resources.py](profile_ibm_resources.py) only builds and routes
 circuits against bundled Sherbrooke (127 qubits) and Torino (133 qubits)
@@ -287,21 +326,23 @@ python profile_ibm_resources.py --case testcases/tiny_a.flow:1:10 \
 ```
 
 Each row retains input and snapshot hashes, controls, timing and either a routed
-resource count or an explicit width refusal. Every routed instruction is checked
-against the target, including coupling direction. These historical snapshots
-establish offline routing fit for the supplied cohort, not present-day device
-availability, noise tolerance or successful optimization. QPU and execution times
-remain unmeasured. Run under an outer wall-time/memory limit for larger studies.
+resource count or an explicit `too_wide` / `too_deep` refusal. Every routed
+instruction is checked against the target, including coupling direction. These
+historical snapshots establish offline routing fit for the supplied cohort, not
+present-day device availability, noise tolerance or successful optimization.
+QPU and execution times remain unmeasured. Run under an outer wall-time/memory
+limit for larger studies.
 
 The [saved routing study](results/ibm_snapshot_resources.json) and
 [run manifest](results/ibm_snapshot_resources.manifest.json) cover all four tiny
 cases, nine tracked medium cases, and `50.planarflow` on both snapshots. At
-`p=1`, lambda 10, seed 0 and optimization level 1, 11 of 14 cases route on each:
+`p=1`, lambda 10, seed 0 and optimization level 1 with canonical variable order,
+11 of 14 cases route on each:
 
 | Snapshot | Largest fitted case in this cohort | Logical / active physical qubits | Routed depth | Two-qubit gates | Transpilation seconds |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Sherbrooke, 127 qubits | `planar_13_s0`, budget 3 | 116 / 116 | 781 | 1677 | 0.092 |
-| Torino, 133 qubits | `planar_13_s0`, budget 3 | 116 / 116 | 912 | 1620 | 0.079 |
+| Sherbrooke, 127 qubits | `planar_13_s0`, budget 3 | 116 / 119 | 966 | 1596 | 0.091 |
+| Torino, 133 qubits | `planar_13_s0`, budget 3 | 116 / 121 | 723 | 1584 | 0.081 |
 
 Both reject the 142-variable k-NN and 149-variable ER cases, and the
 912-variable `50.planarflow` QUBO, before transpilation. Thus this formulation of
@@ -541,7 +582,10 @@ Tied energies retain the sampler's record order.
 For QA, “raw” means the logical samples returned by `EmbeddingComposite`
 after unembedding and its chain-break handling, **before** the adapter's
 classical steepest descent. The adapter continues to apply that descent
-before the existing flow/energy and greedy-repair metrics. Therefore the
+before the existing flow/energy and greedy-repair metrics, while copying each
+originating raw record's `num_occurrences` onto its descended row (without
+aggregating distinct raw records that descend to the same local minimum, so
+legacy top-20 energy selection stays unchanged). Therefore the
 `QA_pre_greedy_feasible_count`, `QA_pre_greedy_samples_examined` and
 `QA_pre_greedy_samples` columns separately describe the actual repair input
 pool, which can differ from raw QPU output. The equivalent `SA_pre_greedy_*`
@@ -557,21 +601,65 @@ command that produced it. On those instances annealing followed by greedy
 repair never beats plain greedy, and plain greedy reproduces the repaired
 values reported on the slides, which were produced by a version of the repair
 that ignored the annealer's sample (#12).
-[notebooks/analysis.ipynb](notebooks/analysis.ipynb)
-walks through that comparison family by family, including the check against the
-slide values and the penalty windows; the plotting helpers it calls live in
-[utils.py](utils.py) and its figures are saved to
-[figures/](figures/). It reads only the committed CSV, so it needs pandas and
-matplotlib but no Gurobi license or D-Wave token (one optional cell uses Gurobi).
+[notebooks/analysis.ipynb](notebooks/analysis.ipynb) is the results notebook:
+one section per method, each built from committed results only (it runs no
+solver and needs no license or token). Quality is the gap `f/f* - 1` of the
+surviving max flow `f` to the exact optimum `f*` (approximation ratio minus
+one, as in the quantum-preconditioning notebook). Its sections:
+
+1. example networks with their optimal cuts, and QUBO size against the
+   statevector, MPS and 156-qubit device limits;
+2. Gurobi, greedy, SA + repair and random start + repair on the 27 large
+   cases: a gap heat map and time against gap;
+3. QAOA on the tiny instances and the parameter-transfer cohort, scored by
+   where each state's probability goes: optimal plan, within budget, the
+   empty plan, or over budget
+   ([results/qaoa_outcomes.csv](results/qaoa_outcomes.csv), from
+   [qaoa_outcomes.py](qaoa_outcomes.py)); a separate figure shows the expected
+   best original-objective gap versus the number of independent measurements,
+   with one line per QAOA depth and a uniform-random baseline
+   ([results/qaoa_sample_quality.csv](results/qaoa_sample_quality.csv), from
+   [qaoa_sample_quality.py](qaoa_sample_quality.py));
+4. MPS QAOA at 39–149 qubits ([results/qaoa_mid.csv](results/qaoa_mid.csv));
+5. decomposition of the large cases into four pieces or 156-qubit pieces
+   ([results/decomposition_large.csv](results/decomposition_large.csv)).
+
+The figures are drawn by [results_plots.py](results_plots.py) and saved to
+[figures/](figures/). They carry no titles; the notebook text states each
+takeaway. [tests/test_analysis_notebook.py](tests/test_analysis_notebook.py)
+runs the notebook and checks every figure, and every number the text quotes,
+against the raw CSVs. QAOA is not
+scored by energy there: the budget penalty makes the empty plan a low-energy
+state, so energy scores can rise while the proposed plans get worse.
+
+The measurement-count figure uses `f/f* - 1` without repair. Over-budget
+measurements receive the empty plan's gap (`maxflow/f* - 1`); they cannot
+earn a better score by removing extra arcs. Each curve averages the exact
+expected best gap over the same six tiny cases, with equal weight per case.
+Error bars show ±1 SEM across cases (sample standard deviation divided by
+the square root of six), rather than shot noise within a circuit.
+This compares sampling quality, without accounting for training or execution
+time. Regenerate its data from the saved angles (no retraining) with:
+
+```
+python qaoa_sample_quality.py --out results/qaoa_sample_quality.csv
+```
+
+The generator refuses to overwrite an existing file. The notebook itself
+only reads the CSV and does not run a simulator.
+
 Those historical CSVs predate the count columns and have no retained sample
 records from which to recover them. They remain unchanged. The original QA
-CSVs are still missing under #18; adding this instrumentation does not recover
-those runs, and no hardware rerun was performed.
+CSVs are still missing under #10 (`anurag-r20/Network-Interdiction#18`);
+adding this instrumentation does not recover those runs, and no hardware rerun
+was performed.
 
 [results/raw_feasibility_sa.csv](results/raw_feasibility_sa.csv) is a fresh,
 single-seed SA sample on three of those existing cases, with the selected
 records retained. Its [manifest](results/raw_feasibility_sa.json) pins the
-producing source, input hashes, versions, command and resource limits.
+producing source commit (`8587ae93`), input hashes, versions, command and
+resource limits (the subsequent QA-only post-descent `num_occurrences` fix in
+`solve_qubo_via_dwave.py` does not affect the SA path).
 
 | Instance (budget) | Raw budget-feasible / examined | Best feasible raw flow | Flow after repair |
 | --- | ---: | ---: | ---: |
