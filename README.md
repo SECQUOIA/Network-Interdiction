@@ -232,8 +232,8 @@ instances:
 
 | Case (budget) | Qubits | Exact / greedy / SA / QAOA flow | SA feasible records | QAOA feasible records | SA sampler seconds | QAOA adapter seconds |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `tiny_a` (1) | 14 | 5 | 20/20 | 16/20 | 0.410 | 0.805 |
-| `tiny_b` (2) | 21 | 5 | 20/20 | 16/20 | 0.543 | 12.164 |
+| `tiny_a` (1) | 14 | 5 | 20/20 | 16/20 | 0.414 | 0.842 |
+| `tiny_b` (2) | 21 | 5 | 20/20 | 16/20 | 0.541 | 12.777 |
 
 Both samplers reach the exact QUBO energy and optimal surviving flow before
 and after repair. The feasibility fractions count selected records only;
