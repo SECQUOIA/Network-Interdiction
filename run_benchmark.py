@@ -26,6 +26,34 @@ SA_NIP_Greedy   same, after improve_dwave_solution() repairs each sample to
                 exactly B interdicted edges
 SA_QUBO         lowest QUBO energy the annealer reached
 QA_*            the same three columns for the D-Wave QPU path
+QCI_NIP, QCI_NIP_Greedy, QCI_QUBO
+                corresponding Dirac-3 binary-mode columns; optional QCI_*
+                record diagnostics follow the same <=20-record protocol
+QCI_time_sec    worker startup, authentication, upload, queue and sampling wall
+                time; QCI_repair_time_sec measures diagnostics and greedy repair
+QCI_device_usage_sec
+                vendor-reported rounded billable device usage, NOT precise
+                execution/QPU time; empty when unavailable or QCI not run
+QCI_job_id, QCI_device, QCI_client_version
+                identifies the actual submitted job, device and isolated SDK
+QAOA_NIP, QAOA_NIP_Greedy, QAOA_QUBO
+                corresponding Qiskit Aer penalty-QAOA results, with the same
+                raw/pre-greedy diagnostics as other samplers
+QAOA_time_sec   framework import, circuit building, angle training and shots;
+                excludes BQM and exact-reference construction; QAOA_repair_time_sec is separate
+QAOA_metadata   JSON: controls, angles, variable order, versions, stage wall times,
+                evaluations and circuit depth/two-qubit gates before hardware routing
+SA_raw_feasible_count, QA_raw_feasible_count
+                budget-feasible records among <=20 lowest-energy raw samples;
+                *_raw_samples_examined is the actual denominator
+SA_raw_samples, QA_raw_samples
+                JSON records with energies, occurrence counts, interdicted
+                arcs, actual surviving flows and budget-feasibility flags
+*_pre_greedy_*  corresponding diagnostics for the greedy-repair input pool;
+                for QA this is after classical steepest descent (retaining each
+                originating raw record's num_occurrences without aggregating
+                identical descended minima), so it can differ from raw; SA has
+                no descent stage
 Greedy          surviving flow after interdicting B arcs greedily from an
                 empty interdiction, one highest-impact arc at a time
 Random_Greedy   best surviving flow over 20 random interdictions (each arc
@@ -116,9 +144,12 @@ import datetime
 import itertools
 import json
 import math
+import os
 import subprocess
 import sys
+import tempfile
 import time
+import uuid
 
 import dimod
 import networkx as nx
@@ -145,6 +176,8 @@ SOLVER_COLUMNS = {
     'sa': ('SA_NIP', 'SA_NIP_Greedy', 'SA_QUBO'),
     'qa': ('QA_NIP(advantage1)', 'QA_NIP(advantage1)_Greedy',
            'QA_QUBO(advantage1)'),
+    'qci': ('QCI_NIP', 'QCI_NIP_Greedy', 'QCI_QUBO'),
+    'qaoa': ('QAOA_NIP', 'QAOA_NIP_Greedy', 'QAOA_QUBO'),
 }
 
 # Classical baseline passes -> the column each fills. Kept out of
@@ -157,11 +190,21 @@ BASELINE_COLUMNS = {
 
 # Wall time per method, and Gurobi's incumbent trajectory (last: it is long).
 TIME_COLUMNS = ['Gurobi_time_sec', 'SA_time_sec', 'SA_repair_time_sec',
-                'Greedy_time_sec', 'Random_Greedy_time_sec']
+                'Greedy_time_sec', 'Random_Greedy_time_sec',
+                'QCI_time_sec', 'QCI_repair_time_sec',
+                'QAOA_time_sec', 'QAOA_repair_time_sec']
+QCI_METADATA_COLUMNS = ['QCI_device_usage_sec', 'QCI_job_id', 'QCI_device',
+                        'QCI_client_version']
 TRAJECTORY_COLUMN = 'Gurobi_trajectory'
+SAMPLE_FIELDS = ['raw_feasible_count', 'raw_samples_examined', 'raw_samples',
+                 'pre_greedy_feasible_count', 'pre_greedy_samples_examined',
+                 'pre_greedy_samples']
+SAMPLE_COLUMNS = [f'{solver.upper()}_{field}'
+                  for solver in SOLVER_COLUMNS for field in SAMPLE_FIELDS]
 
 CSV_COLUMNS = CSV_COLUMNS[:-1] + list(BASELINE_COLUMNS.values()) + \
-    CSV_COLUMNS[-1:] + TIME_COLUMNS + [TRAJECTORY_COLUMN]
+    CSV_COLUMNS[-1:] + list(SOLVER_COLUMNS['qci']) + list(SOLVER_COLUMNS['qaoa']) + \
+    TIME_COLUMNS + SAMPLE_COLUMNS + QCI_METADATA_COLUMNS + ['QAOA_metadata', TRAJECTORY_COLUMN]
 
 DEFAULT_MAX_EXACT_VARS = 24
 
@@ -373,7 +416,8 @@ def gurobi_trajectory(di_g, src_node, tgt_node, B, threads):
 
 def run_case(instance, B, curr_λ, exact_backend, solvers,
              max_exact_vars=DEFAULT_MAX_EXACT_VARS, baselines=(), rng=None,
-             sa_seed=None, gurobi_threads=ni.DEFAULT_GUROBI_THREADS):
+             sa_seed=None, gurobi_threads=ni.DEFAULT_GUROBI_THREADS,
+             qci_options=None, qaoa_options=None):
     """
     Compute one CSV row. `instance` is a path to a flow file; `curr_λ` is a
     float or 'auto' (pick it from the exact window, see the module
@@ -384,6 +428,46 @@ def run_case(instance, B, curr_λ, exact_backend, solvers,
     dedicated solve on `gurobi_threads` threads.
     """
     di_g, src_node, tgt_node = ni.read_flow_file(instance)
+    solvers = list(solvers)
+
+    if 'qaoa' in solvers:
+        from solve_qubo_via_qaoa import validate_options
+        options = dict(qaoa_options or {})
+        if 'seed' in options or 'seed_transpiler' in options:
+            raise ValueError(
+                "pass QAOA seed via 'sa_seed' / '--seed', not inside qaoa_options")
+        engine = options.pop('engine', 'aer')
+        if engine == 'ibm':
+            if not options.pop('resume', False):
+                from qaoa_ibm import (validate_options as validate_ibm_options,
+                                      is_local_backend, _validate_backend)
+                backend = options.pop('backend', None)
+                _validate_backend(backend)
+                validate_ibm_options(seed_transpiler=0 if sa_seed is None else sa_seed, **options)
+                if not is_local_backend(backend) and not options.get('allow_hardware', False):
+                    raise ValueError(
+                        'Refusing to submit a paid IBM Runtime hardware job without '
+                        'allow_hardware=True (--allow-ibm-hardware)')
+                qubit_limit = min(options.get('max_qubits', 127), backend.num_qubits)
+                if is_local_backend(backend):
+                    qubit_limit = min(qubit_limit, 24)
+            else:
+                qubit_limit = None
+        elif engine == 'aer':
+            validate_options(seed=0 if sa_seed is None else sa_seed, **options)
+            qubit_limit = options.get('max_qubits', 24)
+        else:
+            raise ValueError(f'unknown QAOA engine {engine!r}')
+        # Positive placeholders count actual compiled variables before dispatching
+        # QAOA. If one case exceeds qubit_limit, skip only its QAOA pass so other
+        # solvers/baselines on this row and remaining batch cases still complete.
+        if qubit_limit is not None:
+            sizing_bqm = ni.nip_to_qubo(B, di_g, src_node, tgt_node, 1, 2)
+            if len(sizing_bqm) > qubit_limit:
+                print(f'{instance} B={B}: compiled QUBO has {len(sizing_bqm)} '
+                      f'variables (> qubit_limit={qubit_limit}); skipping QAOA pass '
+                      f'for this row', file=sys.stderr)
+                solvers = [s for s in solvers if s != 'qaoa']
 
     row = {column: '' for column in CSV_COLUMNS}
     row.update({
@@ -423,12 +507,26 @@ def run_case(instance, B, curr_λ, exact_backend, solvers,
         row.update({'Gurobi_time_sec': runtime, TRAJECTORY_COLUMN: trajectory})
 
     for solver in solvers:
+        options = {'qci_options': qci_options} if solver == 'qci' else {}
+        if solver == 'qaoa':
+            options = {'qaoa_options': qaoa_options}
         result = ni.qubo_verify_parameters(
             str(instance), di_g, curr_λ, src_node, tgt_node, B, solver=solver,
-            seed=sa_seed)
+            seed=sa_seed, **options)
         if solver == 'sa':
             row['SA_time_sec'] = result['sample_time_sec']
             row['SA_repair_time_sec'] = result['postprocess_time_sec']
+        if solver == 'qci':
+            row['QCI_time_sec'] = result['sample_time_sec']
+            row['QCI_repair_time_sec'] = result['postprocess_time_sec']
+            info = result['sampler_info']
+            for field in QCI_METADATA_COLUMNS:
+                value = info.get(field.lower())
+                row[field] = '' if value is None else value
+        if solver == 'qaoa':
+            row['QAOA_time_sec'] = result['sample_time_sec']
+            row['QAOA_repair_time_sec'] = result['postprocess_time_sec']
+            row['QAOA_metadata'] = json.dumps(result['sampler_info']['qaoa_metadata'])
         nip_col, greedy_col, qubo_col = SOLVER_COLUMNS[solver]
         before = result['best_obj_before_greedy']
         # inf means not one of the 20 best samples stayed inside the budget.
@@ -438,6 +536,10 @@ def run_case(instance, B, curr_λ, exact_backend, solvers,
         row[nip_col] = '' if math.isinf(before) else before
         row[greedy_col] = result['best_obj_after_greedy']
         row[qubo_col] = result['best_energy']
+        for field in SAMPLE_FIELDS:
+            value = result[field]
+            row[f'{solver.upper()}_{field}'] = (json.dumps(value)
+                                               if isinstance(value, list) else value)
 
     if 'greedy' in baselines:
         start = time.perf_counter()
@@ -479,7 +581,7 @@ def parse_solvers(spec):
     for solver in solvers:
         if solver not in SOLVER_COLUMNS:
             raise argparse.ArgumentTypeError(
-                f"unknown solver {solver!r}, expected sa and/or qa")
+                f"unknown solver {solver!r}, expected one of {tuple(SOLVER_COLUMNS)}")
     return solvers
 
 
@@ -514,7 +616,8 @@ def repo_commit():
         return 'unknown'
 
 
-def provenance_lines(args, solvers, baselines, rows=()):
+def provenance_lines(args, solvers, baselines, rows=(), *, partial=False,
+                     commit=None, ibm_receipt_dir=None, resumed_receipt=None):
     """
     Comment header for the CSV. network_interdiction_plot.py already reads
     the CSV with comment='#', so these lines are stripped on load.
@@ -525,7 +628,7 @@ def provenance_lines(args, solvers, baselines, rows=()):
         "Generated by run_benchmark.py -- see README, "
         '"Regenerating the results CSV".',
         f"command: {' '.join(sys.argv)}",
-        f"repo commit: {repo_commit()}",
+        f"repo commit: {repo_commit() if commit is None else commit}",
         f"generated (UTC): {generated}",
         f"exact backend: {args.exact}",
         f"solver passes: {', '.join(solvers) if solvers else 'none'}",
@@ -534,6 +637,81 @@ def provenance_lines(args, solvers, baselines, rows=()):
     ]
     if 'sa' in solvers:
         lines.append(f"simulated annealing seed: {args.seed}")
+    if 'qci' in solvers:
+        lines.append(f"QCI Dirac-3 binary integer mode; samples: {args.qci_samples}; "
+                     f"relaxation schedule: {args.qci_relaxation_schedule}; "
+                     f"worker timeout: {args.qci_timeout} seconds; no automatic job resubmission")
+        lines.append('QCI_time_sec includes worker startup/authentication/upload/queue/results; '
+                     'QCI_device_usage_sec is rounded billable usage, not precise QPU time')
+    if 'qaoa' in solvers:
+        if args.qaoa_engine == 'ibm':
+            timeout_label = ('unlimited' if args.ibm_timeout == 0
+                             else f'{args.ibm_timeout}s')
+            if args.ibm_resume:
+                meta = {}
+                for row in rows:
+                    if row.get('QAOA_metadata'):
+                        meta = json.loads(row['QAOA_metadata'])
+                        break
+                receipt_info = dict(resumed_receipt or {})
+                receipt_meta = dict(receipt_info.get('metadata') or {})
+                merged = {**receipt_meta, **meta}
+                backend_val = merged.get('backend', receipt_info.get('backend', 'unspecified'))
+                reps_val = merged.get('reps', 'unspecified')
+                shots_val = merged.get('shots', receipt_info.get('shots', 'unspecified'))
+                max_q_val = merged.get('max_qubits', 'unspecified')
+                max_d_val = merged.get('max_depth', 'unspecified')
+                max_exec_val = merged.get('max_execution_time_sec', 'unspecified')
+                max_exec_str = (f'{max_exec_val}s' if isinstance(max_exec_val, (int, float))
+                                else str(max_exec_val))
+                theta_val = merged.get('theta', 'unspecified')
+                seed_val = merged.get('seed_transpiler', 'unspecified')
+                job_val = merged.get('job_id', receipt_info.get('job_id', 'unspecified'))
+                lines.append(
+                    f'QAOA: IBM Runtime fixed angles (resumed from saved receipt), '
+                    f'receipt={args.ibm_resume}, job_id={job_val}, '
+                    f'backend={backend_val}, p={reps_val}, shots={shots_val}, '
+                    f'max_qubits={max_q_val}, max_depth={max_d_val}, '
+                    f'timeout={timeout_label}, max_execution_time={max_exec_str}, '
+                    f'theta={theta_val}, transpiler seed={seed_val}; '
+                    'canonical variable/record order; no angle optimization')
+            else:
+                receipt_dir_note = (f', receipt_dir={ibm_receipt_dir}'
+                                    if ibm_receipt_dir else '')
+                lines.append(
+                    f'QAOA: IBM Runtime fixed angles, backend={args.ibm_backend}, '
+                    f'p={args.qaoa_reps}, shots={args.qaoa_shots}, '
+                    f'max_qubits={args.qaoa_max_qubits}, max_depth={args.ibm_max_depth}, '
+                    f'timeout={timeout_label}, max_execution_time={args.ibm_max_execution_time}s, '
+                    f'theta={args.ibm_theta}, transpiler seed={args.seed}'
+                    f'{receipt_dir_note}; '
+                    'canonical variable/record order; no angle optimization; '
+                    'hardware submission')
+            lines.append('QAOA_time_sec includes transpilation/submission/queue/results; '
+                         'QAOA_metadata records job ID, routed resources and service usage '
+                         '(accounting, not circuit duration); no automatic resubmission')
+        else:
+            lines.append(f'QAOA: Qiskit Aer statevector, p={args.qaoa_reps}, '
+                         f'shots={args.qaoa_shots}, COBYLA maxiter={args.qaoa_maxiter}, '
+                         f'max_qubits={args.qaoa_max_qubits}, threads={args.qaoa_threads}, '
+                         f'seed={args.seed}; canonical variable/record order; no hardware')
+            lines.append('QAOA_time_sec includes framework import and circuit building/training/shots; '
+                         'QAOA_metadata records stage times, angles and logical circuit resources')
+        skipped_qaoa = [f"{row['instance']} B={row['B']}"
+                        for row in rows
+                        if row['lambda'] != '' and row['QAOA_metadata'] == '']
+        if skipped_qaoa:
+            lines.append(
+                f"skipped QAOA pass (> --qaoa-max-qubits {args.qaoa_max_qubits}): "
+                f"{'; '.join(skipped_qaoa)}")
+    if solvers:
+        lines.append('raw feasibility counts budget-feasible SampleSet records among '
+                     'the <=20 lowest-energy raw records, not occurrence-weighted reads; '
+                     'the examined denominator and record diagnostics are retained')
+        lines.append('pre_greedy diagnostics describe the repair input pool; '
+                     'QA includes classical steepest descent (carrying each '
+                     'originating raw record num_occurrences without '
+                     'aggregating identical minima), SA/QCI/QAOA equal raw')
     if args.exact == 'gurobi':
         lines.append(f"Gurobi trajectory solve threads: {args.gurobi_threads}")
     if any(case[2] == 'auto' for case in args.cases):
@@ -554,16 +732,32 @@ def provenance_lines(args, solvers, baselines, rows=()):
         lines.append(
             f"{'/'.join(sorted(missing))} columns are empty: that pass was "
             f"not run here. Re-run with --solvers to fill them.")
+    if partial:
+        lines.append(
+            f"partial output: saved {len(rows)} of {len(args.cases)} "
+            f"requested case(s) before an error or interrupt")
     return lines
 
 
 def write_csv(path, rows, header_lines):
-    with open(path, 'w', newline='') as handle:
-        for line in header_lines:
-            handle.write(f'# {line}\n')
-        writer = csv.DictWriter(handle, fieldnames=CSV_COLUMNS)
-        writer.writeheader()
-        writer.writerows(rows)
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile('w', newline='', dir=parent,
+                                         prefix='.tmp-', suffix='.csv',
+                                         delete=False) as handle:
+            tmp_path = handle.name
+            for line in header_lines:
+                handle.write(f'# {line}\n')
+            writer = csv.DictWriter(handle, fieldnames=CSV_COLUMNS)
+            writer.writeheader()
+            writer.writerows(rows)
+        os.replace(tmp_path, path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None and os.path.exists(tmp_path):
+            os.unlink(tmp_path)
 
 
 def main(argv=None):
@@ -579,9 +773,51 @@ def main(argv=None):
         '--exact', choices=['gurobi', 'brute'], default='gurobi',
         help='backend for the Opt_NIP/Opt_QUBO columns (default: gurobi)')
     parser.add_argument(
-        '--solvers', type=parse_solvers, default='sa', metavar='sa[,qa]',
-        help="annealing passes to run: 'sa', 'qa', 'sa,qa' or 'none' "
+        '--solvers', type=parse_solvers, default='sa', metavar='sa[,qa,qci,qaoa]',
+        help="comma-separated passes from 'sa', 'qa', 'qci', 'qaoa', or 'none' "
              '(default: sa)')
+    parser.add_argument('--qci-python', help='Python executable in the separate QCI '
+                        'environment (default: QCI_PYTHON environment variable)')
+    parser.add_argument('--qci-samples', type=int, default=20,
+                        help='Dirac-3 samples, 1..100 (default: 20)')
+    parser.add_argument('--qci-relaxation-schedule', type=int, choices=[1, 2, 3, 4],
+                        default=1, help='Dirac-3 relaxation schedule (default: 1)')
+    parser.add_argument('--qci-timeout', type=float, default=300,
+                        help='worker wall-time limit in seconds; does not cancel a remote job')
+    parser.add_argument('--qaoa-reps', type=int, default=1, help='QAOA layers (default: 1)')
+    parser.add_argument('--qaoa-shots', type=int, default=2500, help='Aer shots (default: 2500)')
+    parser.add_argument('--qaoa-maxiter', type=int, default=100,
+                        help='COBYLA evaluation limit; at least 2*reps+2 (default: 100)')
+    parser.add_argument('--qaoa-max-qubits', type=int, default=24,
+                        help='variable limit; Aer permits at most 24 (default: 24)')
+    parser.add_argument('--qaoa-threads', type=int, default=1,
+                        help='Aer max_parallel_threads for QAOA (default: 1 for '
+                             'host-independent reproducibility)')
+    parser.add_argument('--qaoa-engine', choices=['aer', 'ibm'], default='aer',
+                        help='Aer training+sampling, or IBM Runtime fixed-angle sampling')
+    parser.add_argument('--ibm-backend', help='explicit device name from a saved IBM Runtime account')
+    parser.add_argument('--ibm-theta', type=float, nargs='+',
+                        help='2*p fixed angles in beta-then-gamma order, same normalized Hamiltonian')
+    parser.add_argument('--ibm-max-depth', type=int, default=10000)
+    parser.add_argument('--ibm-timeout', type=float, default=0,
+                        help='cooperative result-polling timeout in seconds (default: 0 = '
+                             'wait until completion without timing out queued jobs; does '
+                             'not cancel remote jobs)')
+    parser.add_argument('--ibm-max-execution-time', type=int, default=300,
+                        help='per-job service execution cap in seconds, excluding queue time')
+    parser.add_argument('--allow-ibm-hardware', action='store_true',
+                        help='explicit opt-in required to submit paid IBM Runtime hardware jobs')
+    parser.add_argument('--ibm-max-jobs', type=int, default=1,
+                        help='maximum IBM Runtime hardware jobs permitted in one CLI run (default: 1)')
+    parser.add_argument('--ibm-max-total-execution-time', type=int, default=300,
+                        help='cumulative IBM Runtime execution-time cap in seconds across all cases (default: 300)')
+    parser.add_argument('--ibm-dry-run', action='store_true',
+                        help='validate IBM options and planned job count/budget without connecting or submitting')
+    parser.add_argument('--ibm-receipt-dir',
+                        help='directory to persist durable IBM job receipt JSONs immediately after '
+                             'submission (default: <dirname(--out)>/ibm_receipts for live IBM runs)')
+    parser.add_argument('--ibm-resume',
+                        help='retrieve and score a previously submitted IBM job from its saved receipt JSON (single case)')
     parser.add_argument(
         '--baselines', type=parse_baselines, default='greedy,random',
         metavar='greedy[,random]',
@@ -589,7 +825,7 @@ def main(argv=None):
              "'none' (default: greedy,random)")
     parser.add_argument(
         '--seed', type=int, default=0,
-        help='seed for simulated annealing and the random baseline '
+        help='seed for simulated annealing, QAOA and the random baseline '
              '(default: 0)')
     parser.add_argument(
         '--gurobi-threads', type=int, default=ni.DEFAULT_GUROBI_THREADS,
@@ -605,22 +841,136 @@ def main(argv=None):
 
     solvers = args.solvers if isinstance(args.solvers, list) else \
         parse_solvers(args.solvers)
+    if 'qci' in solvers and (not 1 <= args.qci_samples <= 100
+                            or not math.isfinite(args.qci_timeout) or args.qci_timeout <= 0):
+        parser.error('QCI samples must be in 1..100 and timeout must be finite and positive')
+    qci_options = dict(python_executable=args.qci_python, num_samples=args.qci_samples,
+                       relaxation_schedule=args.qci_relaxation_schedule,
+                       timeout_sec=args.qci_timeout)
+    qaoa_options = dict(reps=args.qaoa_reps, shots=args.qaoa_shots,
+                        maxiter=args.qaoa_maxiter, max_qubits=args.qaoa_max_qubits,
+                        threads=args.qaoa_threads)
+    ibm_receipt_dir = None
+    resumed_receipt = None
+    if 'qaoa' in solvers:
+        try:
+            if args.qaoa_engine == 'ibm':
+                from qaoa_ibm import (validate_options as validate_ibm_options,
+                                      _validate_shots)
+                result_timeout = None if args.ibm_timeout == 0 else args.ibm_timeout
+                if args.ibm_resume:
+                    if len(args.cases) != 1:
+                        raise ValueError('--ibm-resume requires exactly one --case matching the saved receipt')
+                    if result_timeout is not None and (not math.isfinite(result_timeout) or result_timeout <= 0):
+                        raise ValueError('--ibm-timeout must be 0 or finite and positive')
+                    try:
+                        with open(args.ibm_resume, 'r', encoding='utf-8') as handle:
+                            resumed_receipt = json.load(handle)
+                    except (OSError, json.JSONDecodeError) as error:
+                        raise ValueError(
+                            f'cannot read --ibm-resume receipt {args.ibm_resume!r}: {error}') from None
+                    if (not isinstance(resumed_receipt, dict)
+                            or not resumed_receipt.get('job_id')
+                            or not isinstance(resumed_receipt.get('variables'), list)):
+                        raise ValueError(
+                            f'--ibm-resume receipt {args.ibm_resume!r} must be a JSON object '
+                            'containing job_id, variables, and shots')
+                    _validate_shots(resumed_receipt.get('shots'))
+                    qaoa_options = dict(engine='ibm', resume=True,
+                                        receipt_path=args.ibm_resume,
+                                        result_timeout_sec=result_timeout)
+                else:
+                    if not args.ibm_backend:
+                        raise ValueError('--qaoa-engine ibm requires --ibm-backend')
+                    if args.ibm_max_jobs < 1:
+                        raise ValueError('--ibm-max-jobs must be >= 1')
+                    if args.ibm_max_total_execution_time < 1:
+                        raise ValueError('--ibm-max-total-execution-time must be >= 1')
+                    ibm_receipt_dir = (
+                        args.ibm_receipt_dir
+                        or os.path.join(os.path.dirname(args.out) or '.', 'ibm_receipts'))
+                    qaoa_options = dict(
+                        theta=args.ibm_theta, reps=args.qaoa_reps,
+                        shots=args.qaoa_shots, max_qubits=args.qaoa_max_qubits,
+                        max_depth=args.ibm_max_depth,
+                        result_timeout_sec=result_timeout,
+                        max_execution_time_sec=args.ibm_max_execution_time,
+                        allow_hardware=args.allow_ibm_hardware)
+                    validate_ibm_options(seed_transpiler=args.seed, **qaoa_options)
+                    planned_jobs = len(args.cases)
+                    planned_exec = planned_jobs * args.ibm_max_execution_time
+                    if planned_jobs > args.ibm_max_jobs:
+                        raise ValueError(
+                            f'IBM batch requests {planned_jobs} job(s), exceeding '
+                            f'--ibm-max-jobs={args.ibm_max_jobs}')
+                    if planned_exec > args.ibm_max_total_execution_time:
+                        raise ValueError(
+                            f'IBM batch worst-case execution budget {planned_exec}s '
+                            f'exceeds --ibm-max-total-execution-time={args.ibm_max_total_execution_time}s')
+                    if args.ibm_dry_run:
+                        print(f'IBM dry run OK: backend={args.ibm_backend}, '
+                              f'planned_jobs={planned_jobs}, shots={args.qaoa_shots}, '
+                              f'max_total_execution_time={planned_exec}s, '
+                              f'receipt_dir={ibm_receipt_dir}; no service contacted.')
+                        return 0
+                    if not args.allow_ibm_hardware:
+                        raise ValueError(
+                            'Refusing to submit paid IBM Runtime hardware jobs without '
+                            '--allow-ibm-hardware (use --ibm-dry-run to preflight)')
+            else:
+                from solve_qubo_via_qaoa import validate_options
+                validate_options(seed=args.seed, **qaoa_options)
+        except ValueError as error:
+            parser.error(str(error))
+        if args.qaoa_engine == 'ibm':
+            from qiskit_ibm_runtime import QiskitRuntimeService
+            service = QiskitRuntimeService()
+            if args.ibm_resume:
+                qaoa_options['service'] = service
+            else:
+                qaoa_options.update(engine='ibm', backend=service.backend(args.ibm_backend))
     baselines = args.baselines if isinstance(args.baselines, list) else \
         parse_baselines(args.baselines)
     # One generator for the whole run, so a CSV is reproducible from its
     # command line and seed alone.
     rng = np.random.default_rng(args.seed)
 
+    # Capture repo commit before per-case flushes so writing to an already-tracked
+    # --out CSV does not mark subsequent flushes of a clean checkout as '-dirty'.
+    commit = repo_commit()
+    run_tag = (f"{datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
+               f"_{uuid.uuid4().hex[:8]}")
     rows = []
-    for instance, B, curr_λ in args.cases:
-        print(f'=== {instance} B={B} lambda={curr_λ} ===')
-        rows.append(run_case(instance, B, curr_λ, args.exact, solvers,
-                             args.max_exact_vars, baselines, rng,
-                             sa_seed=args.seed,
-                             gurobi_threads=args.gurobi_threads))
+    try:
+        for case_idx, (instance, B, curr_λ) in enumerate(args.cases):
+            print(f'=== {instance} B={B} lambda={curr_λ} ===')
+            case_qaoa = dict(qaoa_options)
+            if ('qaoa' in solvers and args.qaoa_engine == 'ibm'
+                    and not args.ibm_resume and ibm_receipt_dir):
+                stem = os.path.splitext(os.path.basename(instance))[0]
+                case_qaoa['receipt_path'] = os.path.join(
+                    ibm_receipt_dir,
+                    f'ibm_receipt_{run_tag}_{case_idx}_{stem}_B{B}.json')
+            rows.append(run_case(instance, B, curr_λ, args.exact, solvers,
+                                 args.max_exact_vars, baselines, rng,
+                                 sa_seed=args.seed,
+                                 gurobi_threads=args.gurobi_threads,
+                                 qci_options=qci_options,
+                                 qaoa_options=case_qaoa))
+            # Flush completed rows atomically after every case so a later
+            # timeout, error, or interrupt never discards finished work/receipts.
+            write_csv(args.out, rows,
+                      provenance_lines(args, solvers, baselines, rows,
+                                       partial=len(rows) < len(args.cases),
+                                       commit=commit,
+                                       ibm_receipt_dir=ibm_receipt_dir,
+                                       resumed_receipt=resumed_receipt))
+    except BaseException:
+        if rows:
+            print(f'Preserved {len(rows)} completed row(s) in {args.out} '
+                  f'before stopping.', file=sys.stderr)
+        raise
 
-    write_csv(args.out, rows,
-              provenance_lines(args, solvers, baselines, rows))
     print(f'Wrote {len(rows)} row(s) to {args.out}')
     return 0
 
