@@ -14,10 +14,21 @@ import dimod
 import numpy as np
 
 
-def validate_options(*, reps=1, shots=2500, maxiter=100, seed=0, max_qubits=24):
+def _canonical_variables(bqm):
+    """Return BQM variables in deterministic order independent of hash seed."""
+    variables = list(bqm.variables)
+    try:
+        return sorted(variables)
+    except TypeError:
+        return sorted(variables, key=lambda v: (type(v).__qualname__, repr(v)))
+
+
+def validate_options(*, reps=1, shots=2500, maxiter=100, seed=0, max_qubits=24,
+                     threads=1):
     """Reject invalid resource controls before any optional backend import."""
     for name, value in [('reps', reps), ('shots', shots), ('maxiter', maxiter),
-                        ('max_qubits', max_qubits), ('seed', seed)]:
+                        ('max_qubits', max_qubits), ('seed', seed),
+                        ('threads', threads)]:
         if isinstance(value, bool) or not isinstance(value, numbers.Integral):
             raise ValueError(f'QAOA {name} must be an integer')
     if reps < 1 or shots < 1 or maxiter < 2*reps + 2:
@@ -26,6 +37,8 @@ def validate_options(*, reps=1, shots=2500, maxiter=100, seed=0, max_qubits=24):
         raise ValueError('this statevector adapter requires max_qubits in 1..24')
     if not 0 <= seed < 2**32:
         raise ValueError('QAOA seed must be in 0..2**32-1')
+    if threads < 1:
+        raise ValueError('QAOA threads must be >= 1')
 
 
 def validate_bqm(bqm, max_qubits):
@@ -37,30 +50,37 @@ def validate_bqm(bqm, max_qubits):
         raise ValueError('QAOA coefficients and offset must be finite')
 
 
-def solve_bqm_qaoa(bqm, *, reps=1, shots=2500, maxiter=100, seed=0, max_qubits=24):
+def solve_bqm_qaoa(bqm, *, reps=1, shots=2500, maxiter=100, seed=0, max_qubits=24,
+                   threads=1):
     """Return raw SampleSet records with original BQM energies and run metadata.
 
-    Uses one COBYLA start (the existing linear ramp), exact Aer statevector
-    expectations, and seeded Aer shots. The best <=20 distinct observed records
-    are selected later by the shared NIP scorer. The 24-qubit hard cap is a local
-    memory guard, not a hardware-fit claim. All three stage times are wall time;
-    building includes imports and Hamiltonian/circuit construction, training
-    includes expectation evaluation, and sampling includes the shot job.
+    Uses canonical variable order, pinned Aer parallelism (default 1 thread)
+    for host-independent reproducibility, one COBYLA start (the existing linear
+    ramp), exact Aer statevector expectations, and seeded Aer shots with
+    canonically ordered records. The best <=20 distinct observed records are
+    selected later by the shared NIP scorer. The 24-qubit hard cap is a local
+    memory guard, not a hardware-fit claim. Stage times separately record
+    framework import, Hamiltonian/circuit construction, angle training, and
+    shot sampling wall times.
     """
-    validate_options(reps=reps, shots=shots, maxiter=maxiter, seed=seed, max_qubits=max_qubits)
+    validate_options(reps=reps, shots=shots, maxiter=maxiter, seed=seed,
+                     max_qubits=max_qubits, threads=threads)
     validate_bqm(bqm, max_qubits)
-    start = time.perf_counter()
+    import_start = time.perf_counter()
     import qaoa_common as qc
     from qaoa_qiskit import QiskitBackend
+    import_time = time.perf_counter() - import_start
 
-    variables = list(bqm.variables)
+    start = time.perf_counter()
+    variables = _canonical_variables(bqm)
     h, J, offset = qc.ising_from_bqm(bqm, variables)
+    J = dict(sorted(J.items()))
     scale = float(max(np.max(np.abs(h)), max(map(abs, J.values()), default=0)))
     if scale == 0 or not all(math.isfinite(v) for v in [*h, *J.values(), offset]):
         raise ValueError('QAOA needs a nonconstant Hamiltonian with finite coefficients')
     # QiskitBackend's cost protocol only needs these fields, not NIP references.
     problem = SimpleNamespace(h=h, J=J, offset=offset, scale=scale, num_qubits=len(variables))
-    backend = QiskitBackend(problem, int(reps))
+    backend = QiskitBackend(problem, int(reps), max_parallel_threads=int(threads))
     build_time = time.perf_counter() - start
     start = time.perf_counter()
     theta, value, evaluations = qc.optimize_angles(
@@ -69,13 +89,20 @@ def solve_bqm_qaoa(bqm, *, reps=1, shots=2500, maxiter=100, seed=0, max_qubits=2
     start = time.perf_counter()
     counts = backend.sample(theta, int(shots), int(seed))
     sample_time = time.perf_counter() - start
+    # Canonical order makes equal-energy tie-breaking at the <=20-record cutoff
+    # deterministic across dict layouts and Python hash seeds.
+    ordered = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
     metadata = {
         'backend': 'qiskit-aer', 'method': 'statevector', 'reps': int(reps),
         'shots': int(shots), 'seed': int(seed), 'maxiter': int(maxiter),
         'max_qubits': int(max_qubits), 'num_qubits': len(variables),
+        'max_parallel_threads': backend.backend_options['max_parallel_threads'],
+        'max_parallel_experiments': backend.backend_options['max_parallel_experiments'],
+        'max_parallel_shots': backend.backend_options['max_parallel_shots'],
         'variables': variables, 'theta': [float(t) for t in theta],
         'angle_order': 'beta layers, then gamma layers', 'hamiltonian_scale': scale,
         'evaluations': int(evaluations), 'expected_energy': float(value*scale + offset),
+        'import_time_sec': import_time,
         'build_time_sec': build_time, 'train_time_sec': train_time,
         'sample_time_sec': sample_time, 'circuit_depth': backend.circuit.depth(),
         'two_qubit_gates': sum(len(item.qubits) == 2 for item in backend.circuit.data),
@@ -84,5 +111,6 @@ def solve_bqm_qaoa(bqm, *, reps=1, shots=2500, maxiter=100, seed=0, max_qubits=2
         'qiskit_aer': importlib.metadata.version('qiskit-aer'),
     }
     return dimod.SampleSet.from_samples_bqm(
-        (list(counts), variables), bqm, num_occurrences=list(counts.values()),
+        ([bits for bits, _ in ordered], variables), bqm,
+        num_occurrences=[n for _, n in ordered],
         info={'qaoa_metadata': metadata})

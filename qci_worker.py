@@ -32,9 +32,15 @@ def run_request(request, client, emit, sleep=time.sleep):
             break
         sleep(1)
     response = client.get_job_results(job_id=job_id)
+    response_dict = response if isinstance(response, dict) else {}
+    job_info = response_dict.get('job_info')
+    job_result = job_info.get('job_result') if isinstance(job_info, dict) else None
+    device_usage_sec = (job_result.get('device_usage_s')
+                        if isinstance(job_result, dict) else None)
     result = {'event': 'result', 'job_id': job_id,
-              'status': response['status'], 'results': response.get('results'),
-              'device_usage_sec': response.get('job_info', {}).get('job_result', {}).get('device_usage_s'),
+              'status': response_dict.get('status', status.value),
+              'results': response_dict.get('results'),
+              'device_usage_sec': device_usage_sec,
               'client_version': importlib.metadata.version('qci-client')}
     emit(result)
 
