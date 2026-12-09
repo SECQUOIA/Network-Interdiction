@@ -1,13 +1,13 @@
 {
-  "source_commit": "bcd6e1288d379ca7c5e16b71e3fd2ed7eb8da4b6",
+  "source_commit": "5254d25eff9f464a90ca337ee90111a119539d1c",
   "source_sha256": {
     "profile_ibm_resources.py": "1551b5eedf639f12c83a36465d210481650ff67c2d78f701015525f10bf098a8",
-    "qaoa_ibm.py": "139ca8f7324cdbf376c5968ca4150459c5204bceb59a89644caa8f5dfb17b06b",
+    "qaoa_ibm.py": "e0d17fc21cfe1a90a49c733722bfb8c18e510a5b83f602b756a13d9a8af9c943",
     "qaoa_common.py": "30ead93660d2f012a084bf5b26595568e4539e9464cdb8dd730715aa902a0552",
     "qaoa_qiskit.py": "a210c28b9e13418ab97eb93a31f5fe97795ae63638611d49cca83d97e2c1d1cf",
     "solve_qubo_via_qaoa.py": "d9328dcddeaf3240a5fb4bdcfde7a72ff633c33455490fd065a88e234e444670",
     "network_interdiction.py": "c9be50dceb0d9d73f32129e71ed6712ad4199be8460bed33b1eb186da4f4a67c",
-    "run_benchmark.py": "30d410be955927c2655f3e028762e4be8232c384a14e2546605187164a81b205"
+    "run_benchmark.py": "029cc631c7625099babc28a6379b695ad880f2345033cb8e5221f6791de456b2"
   },
   "argv": [
     "--case",
@@ -151,10 +151,10 @@
         101
       ],
       "classical_bit_order": "canonical BQM variables; routing is already accounted for by measurements",
-      "transpile_time_sec": 0.03882446698844433,
+      "transpile_time_sec": 0.03164645200013183,
       "qiskit": "2.4.2",
       "qiskit_ibm_runtime": "0.50.1",
-      "preparation_wall_time_sec": 0.04215433599893004
+      "preparation_wall_time_sec": 0.03447730699554086
     },
     {
       "instance": "testcases/tiny_b.flow",
@@ -241,10 +241,10 @@
         101
       ],
       "classical_bit_order": "canonical BQM variables; routing is already accounted for by measurements",
-      "transpile_time_sec": 0.03783434900105931,
+      "transpile_time_sec": 0.03557447899947874,
       "qiskit": "2.4.2",
       "qiskit_ibm_runtime": "0.50.1",
-      "preparation_wall_time_sec": 0.042379734019050375
+      "preparation_wall_time_sec": 0.038786735996836796
     },
     {
       "instance": "testcases/tiny_c.flow",
@@ -333,10 +333,10 @@
         112
       ],
       "classical_bit_order": "canonical BQM variables; routing is already accounted for by measurements",
-      "transpile_time_sec": 0.021363467996707186,
+      "transpile_time_sec": 0.020770450006239116,
       "qiskit": "2.4.2",
       "qiskit_ibm_runtime": "0.50.1",
-      "preparation_wall_time_sec": 0.02530625500367023
+      "preparation_wall_time_sec": 0.02374058199347928
     },
     {
       "instance": "testcases/tiny_d.flow",
@@ -423,10 +423,10 @@
         101
       ],
       "classical_bit_order": "canonical BQM variables; routing is already accounted for by measurements",
-      "transpile_time_sec": 0.05019171300227754,
+      "transpile_time_sec": 0.034509161981986836,
       "qiskit": "2.4.2",
       "qiskit_ibm_runtime": "0.50.1",
-      "preparation_wall_time_sec": 0.05400481499964371
+      "preparation_wall_time_sec": 0.03709604899631813
     },
     {
       "instance": "testcases/mid/planar_5_s0.flow",
@@ -549,10 +549,10 @@
         27
       ],
       "classical_bit_order": "canonical BQM variables; routing is already accounted for by measurements",
-      "transpile_time_sec": 0.03380381499300711,
+      "transpile_time_sec": 0.031234129011863843,
       "qiskit": "2.4.2",
       "qiskit_ibm_runtime": "0.50.1",
-      "preparation_wall_time_sec": 0.03924918299890123
+      "preparation_wall_time_sec": 0.03556144901085645
     },
     {
       "instance": "testcases/mid/planar_8_s0.flow",
@@ -777,10 +777,10 @@
         86
       ],
       "classical_bit_order": "canonical BQM variables; routing is already accounted for by measurements",
-      "transpile_time_sec": 0.06159908801782876,
+      "transpile_time_sec": 0.06129667497589253,
       "qiskit": "2.4.2",
       "qiskit_ibm_runtime": "0.50.1",
-      "preparation_wall_time_sec": 0.07381703099235892
+      "preparation_wall_time_sec": 0.07287051199818961
     },
     {
       "instance": "testcases/mid/planar_13_s0.flow",
@@ -1057,10 +1057,10 @@
         3
       ],
       "classical_bit_order": "canonical BQM variables; routing is already accounted for by measurements",
-      "transpile_time_sec": 0.09320098801981658,
+      "transpile_time_sec": 0.09146469397819601,
       "qiskit": "2.4.2",
       "qiskit_ibm_runtime": "0.50.1",
-      "preparation_wall_time_sec": 0.11379308099276386
+      "preparation_wall_time_sec": 0.10891067099873908
     },
     {
       "instance": "testcases/mid/erdos_6_0.5_s0.flow",
@@ -1185,10 +1185,10 @@
         113
       ],
       "classical_bit_order": "canonical BQM variables; routing is already accounted for by measurements",
-      "transpile_time_sec": 0.02978040699963458,
+      "transpile_time_sec": 0.027788757986854762,
       "qiskit": "2.4.2",
       "qiskit_ibm_runtime": "0.50.1",
-      "preparation_wall_time_sec": 0.03496061998885125
+      "preparation_wall_time_sec": 0.03270786697976291
     },
     {
       "instance": "testcases/mid/erdos_8_0.45_s0.flow",
@@ -1389,10 +1389,10 @@
         125
       ],
       "classical_bit_order": "canonical BQM variables; routing is already accounted for by measurements",
-      "transpile_time_sec": 0.06269382499158382,
+      "transpile_time_sec": 0.057193708984414116,
       "qiskit": "2.4.2",
       "qiskit_ibm_runtime": "0.50.1",
-      "preparation_wall_time_sec": 0.07301102200290188
+      "preparation_wall_time_sec": 0.0671395120152738
     },
     {
       "instance": "testcases/mid/erdos_13_0.25_s0.flow",
@@ -1407,7 +1407,7 @@
       "execution_wall_time_sec": null,
       "status": "too_wide",
       "target_qubits": 127,
-      "preparation_wall_time_sec": 0.002869353978894651
+      "preparation_wall_time_sec": 0.0037931200058665127
     },
     {
       "instance": "testcases/mid/knn_6_2_s0.flow",
@@ -1532,10 +1532,10 @@
         68
       ],
       "classical_bit_order": "canonical BQM variables; routing is already accounted for by measurements",
-      "transpile_time_sec": 0.03013894401374273,
+      "transpile_time_sec": 0.027144719002535567,
       "qiskit": "2.4.2",
       "qiskit_ibm_runtime": "0.50.1",
-      "preparation_wall_time_sec": 0.03520872801891528
+      "preparation_wall_time_sec": 0.03208309700130485
     },
     {
       "instance": "testcases/mid/knn_11_2_s0.flow",
@@ -1742,10 +1742,10 @@
         19
       ],
       "classical_bit_order": "canonical BQM variables; routing is already accounted for by measurements",
-      "transpile_time_sec": 0.062154423008905724,
+      "transpile_time_sec": 0.060152391000883654,
       "qiskit": "2.4.2",
       "qiskit_ibm_runtime": "0.50.1",
-      "preparation_wall_time_sec": 0.07221110898535699
+      "preparation_wall_time_sec": 0.06946001699543558
     },
     {
       "instance": "testcases/mid/knn_18_2_s0.flow",
@@ -1760,7 +1760,7 @@
       "execution_wall_time_sec": null,
       "status": "too_wide",
       "target_qubits": 127,
-      "preparation_wall_time_sec": 0.0023250590020325035
+      "preparation_wall_time_sec": 0.0020869059953838587
     },
     {
       "instance": "testcases/50.planarflow",
@@ -1775,7 +1775,7 @@
       "execution_wall_time_sec": null,
       "status": "too_wide",
       "target_qubits": 127,
-      "preparation_wall_time_sec": 0.015405560989165679
+      "preparation_wall_time_sec": 0.013188612996600568
     },
     {
       "instance": "testcases/tiny_a.flow",
@@ -1847,10 +1847,10 @@
         8
       ],
       "classical_bit_order": "canonical BQM variables; routing is already accounted for by measurements",
-      "transpile_time_sec": 0.025071868003578857,
+      "transpile_time_sec": 0.028894651011796668,
       "qiskit": "2.4.2",
       "qiskit_ibm_runtime": "0.50.1",
-      "preparation_wall_time_sec": 0.028255099983653054
+      "preparation_wall_time_sec": 0.03206492800381966
     },
     {
       "instance": "testcases/tiny_b.flow",
@@ -1936,10 +1936,10 @@
         20
       ],
       "classical_bit_order": "canonical BQM variables; routing is already accounted for by measurements",
-      "transpile_time_sec": 0.03796765799052082,
+      "transpile_time_sec": 0.03509788398514502,
       "qiskit": "2.4.2",
       "qiskit_ibm_runtime": "0.50.1",
-      "preparation_wall_time_sec": 0.042442906997166574
+      "preparation_wall_time_sec": 0.038125536986626685
     },
     {
       "instance": "testcases/tiny_c.flow",
@@ -2027,10 +2027,10 @@
         5
       ],
       "classical_bit_order": "canonical BQM variables; routing is already accounted for by measurements",
-      "transpile_time_sec": 0.032176553999306634,
+      "transpile_time_sec": 0.029569614998763427,
       "qiskit": "2.4.2",
       "qiskit_ibm_runtime": "0.50.1",
-      "preparation_wall_time_sec": 0.03552367800148204
+      "preparation_wall_time_sec": 0.03241829699254595
     },
     {
       "instance": "testcases/tiny_d.flow",
@@ -2116,10 +2116,10 @@
         20
       ],
       "classical_bit_order": "canonical BQM variables; routing is already accounted for by measurements",
-      "transpile_time_sec": 0.03221657199901529,
+      "transpile_time_sec": 0.03364542900817469,
       "qiskit": "2.4.2",
       "qiskit_ibm_runtime": "0.50.1",
-      "preparation_wall_time_sec": 0.03545247498550452
+      "preparation_wall_time_sec": 0.03644594197976403
     },
     {
       "instance": "testcases/mid/planar_5_s0.flow",
@@ -2241,10 +2241,10 @@
         8
       ],
       "classical_bit_order": "canonical BQM variables; routing is already accounted for by measurements",
-      "transpile_time_sec": 0.026055424008518457,
+      "transpile_time_sec": 0.024436219013296068,
       "qiskit": "2.4.2",
       "qiskit_ibm_runtime": "0.50.1",
-      "preparation_wall_time_sec": 0.030224810994695872
+      "preparation_wall_time_sec": 0.028932421992067248
     },
     {
       "instance": "testcases/mid/planar_8_s0.flow",
@@ -2468,10 +2468,10 @@
         34
       ],
       "classical_bit_order": "canonical BQM variables; routing is already accounted for by measurements",
-      "transpile_time_sec": 0.0533207549888175,
+      "transpile_time_sec": 0.05145781300961971,
       "qiskit": "2.4.2",
       "qiskit_ibm_runtime": "0.50.1",
-      "preparation_wall_time_sec": 0.06231199999456294
+      "preparation_wall_time_sec": 0.06003349198726937
     },
     {
       "instance": "testcases/mid/planar_13_s0.flow",
@@ -2747,10 +2747,10 @@
         16
       ],
       "classical_bit_order": "canonical BQM variables; routing is already accounted for by measurements",
-      "transpile_time_sec": 0.0747124599874951,
+      "transpile_time_sec": 0.08072425800492056,
       "qiskit": "2.4.2",
       "qiskit_ibm_runtime": "0.50.1",
-      "preparation_wall_time_sec": 0.08731497899862006
+      "preparation_wall_time_sec": 0.09367948002181947
     },
     {
       "instance": "testcases/mid/erdos_6_0.5_s0.flow",
@@ -2874,10 +2874,10 @@
         15
       ],
       "classical_bit_order": "canonical BQM variables; routing is already accounted for by measurements",
-      "transpile_time_sec": 0.03995767899323255,
+      "transpile_time_sec": 0.03866503099561669,
       "qiskit": "2.4.2",
       "qiskit_ibm_runtime": "0.50.1",
-      "preparation_wall_time_sec": 0.04499049898004159
+      "preparation_wall_time_sec": 0.04320198600180447
     },
     {
       "instance": "testcases/mid/erdos_8_0.45_s0.flow",
@@ -3077,10 +3077,10 @@
         108
       ],
       "classical_bit_order": "canonical BQM variables; routing is already accounted for by measurements",
-      "transpile_time_sec": 0.05250150299980305,
+      "transpile_time_sec": 0.05161240600864403,
       "qiskit": "2.4.2",
       "qiskit_ibm_runtime": "0.50.1",
-      "preparation_wall_time_sec": 0.061004319024505094
+      "preparation_wall_time_sec": 0.05903611402027309
     },
     {
       "instance": "testcases/mid/erdos_13_0.25_s0.flow",
@@ -3095,7 +3095,7 @@
       "execution_wall_time_sec": null,
       "status": "too_wide",
       "target_qubits": 133,
-      "preparation_wall_time_sec": 0.0024243810039479285
+      "preparation_wall_time_sec": 0.0023079399834387004
     },
     {
       "instance": "testcases/mid/knn_6_2_s0.flow",
@@ -3219,10 +3219,10 @@
         8
       ],
       "classical_bit_order": "canonical BQM variables; routing is already accounted for by measurements",
-      "transpile_time_sec": 0.027970497001660988,
+      "transpile_time_sec": 0.027554507978493348,
       "qiskit": "2.4.2",
       "qiskit_ibm_runtime": "0.50.1",
-      "preparation_wall_time_sec": 0.03242336699622683
+      "preparation_wall_time_sec": 0.03187546000117436
     },
     {
       "instance": "testcases/mid/knn_11_2_s0.flow",
@@ -3428,10 +3428,10 @@
         113
       ],
       "classical_bit_order": "canonical BQM variables; routing is already accounted for by measurements",
-      "transpile_time_sec": 0.05321644700597972,
+      "transpile_time_sec": 0.04945046600187197,
       "qiskit": "2.4.2",
       "qiskit_ibm_runtime": "0.50.1",
-      "preparation_wall_time_sec": 0.06074154897942208
+      "preparation_wall_time_sec": 0.05667488498147577
     },
     {
       "instance": "testcases/mid/knn_18_2_s0.flow",
@@ -3446,7 +3446,7 @@
       "execution_wall_time_sec": null,
       "status": "too_wide",
       "target_qubits": 133,
-      "preparation_wall_time_sec": 0.002534184022806585
+      "preparation_wall_time_sec": 0.0021120379969943315
     },
     {
       "instance": "testcases/50.planarflow",
@@ -3461,7 +3461,7 @@
       "execution_wall_time_sec": null,
       "status": "too_wide",
       "target_qubits": 133,
-      "preparation_wall_time_sec": 0.016762729996116832
+      "preparation_wall_time_sec": 0.014082837995374575
     }
   ]
 }

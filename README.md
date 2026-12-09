@@ -341,8 +341,8 @@ cases, nine tracked medium cases, and `50.planarflow` on both snapshots. At
 
 | Snapshot | Largest fitted case in this cohort | Logical / active physical qubits | Routed depth | Two-qubit gates | Transpilation seconds |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Sherbrooke, 127 qubits | `planar_13_s0`, budget 3 | 116 / 119 | 966 | 1596 | 0.093 |
-| Torino, 133 qubits | `planar_13_s0`, budget 3 | 116 / 121 | 723 | 1584 | 0.075 |
+| Sherbrooke, 127 qubits | `planar_13_s0`, budget 3 | 116 / 119 | 966 | 1596 | 0.091 |
+| Torino, 133 qubits | `planar_13_s0`, budget 3 | 116 / 121 | 723 | 1584 | 0.081 |
 
 Both reject the 142-variable k-NN and 149-variable ER cases, and the
 912-variable `50.planarflow` QUBO, before transpilation. Thus this formulation of
