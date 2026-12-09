@@ -95,6 +95,10 @@ def test_uncertifiable_capacities_rejected(capacity, monkeypatch):
 def test_invalid_graph_and_terminals():
     with pytest.raises(ValueError, match='directed'):
         cp.certified_squared_qubo(1, graph().to_undirected(), 0, 3)
+    with_loop = graph()
+    with_loop.add_edge(0, 0, weight=1)
+    with pytest.raises(ValueError, match='simple directed'):
+        cp.certified_squared_qubo(1, with_loop, 0, 3)
     with pytest.raises(ValueError, match='consecutive'):
         cp.certified_squared_qubo(1, nx.relabel_nodes(graph(), {3: 4}), 0, 4)
     with pytest.raises(ValueError, match='distinct'):
@@ -127,6 +131,20 @@ def test_constant_model_accepts_numpy_integral_inputs(numpy_capacity, numpy_budg
     bqm, cert = cp.certified_squared_qubo(budget, g, 0, 1, [])
     assert bqm.num_variables == 0
     assert bqm.energy({}) == cert.objective_upper_bound == 3
+
+
+def test_nonconstant_model_accepts_numpy_integral_inputs():
+    import numpy as np
+    g_py = graph()
+    g_np = nx.DiGraph()
+    g_np.add_weighted_edges_from(
+        (u, v, np.int64(data['weight'])) for u, v, data in g_py.edges(data=True))
+    bqm_py, cert_py = cp.certified_squared_qubo(1, g_py, 0, 3)
+    bqm_np, cert_np = cp.certified_squared_qubo(np.int64(1), g_np, np.int64(0), np.int64(3))
+    assert cert_np == cert_py
+    assert bqm_np.offset == bqm_py.offset
+    assert dict(bqm_np.linear) == dict(bqm_py.linear)
+    assert dict(bqm_np.quadratic) == dict(bqm_py.quadratic)
 
 
 def test_comparison_size_guard_precedes_compilation(tmp_path, monkeypatch):

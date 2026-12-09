@@ -1,8 +1,9 @@
 """Conservative exact penalties for the optional squared-budget NIP model.
 
-Integer capacities keep the unit constraint gap exact. The floating-point
-encoding is accepted only within a conservative integer arithmetic envelope.
-The original linear-penalty builder and its window remain unchanged by default.
+Binary variables and an integer budget B give a unit constraint gap on any
+violation. Nonnegative integer capacities and the 2^52 coefficient-mass bound
+keep compiled binary64 BQM coefficients and energy evaluations exact. The
+original linear-penalty builder and its window remain unchanged by default.
 """
 from dataclasses import dataclass
 from numbers import Integral
@@ -32,7 +33,7 @@ def squared_penalty_coefficients(B, graph, interdictable=None):
     set can be padded within A_I without increasing flow. This does not
     assert that every optimal interdiction set has exactly B arcs.
     """
-    if not graph.is_directed() or graph.is_multigraph():
+    if not graph.is_directed() or graph.is_multigraph() or any(u == v for u, v in graph.edges()):
         raise ValueError('requires a simple directed graph')
     if any(isinstance(v, bool) or not isinstance(v, Integral) for v in graph):
         raise ValueError('nodes must be consecutive integers starting at zero')
@@ -65,6 +66,12 @@ def certified_squared_qubo(B, graph, src_node, tgt_node, interdictable=None):
     certificate = squared_penalty_coefficients(B, graph, allowed)
     if src_node not in graph or tgt_node not in graph or src_node == tgt_node:
         raise ValueError('source and target must be distinct graph nodes')
-    bqm = ni.nip_to_qubo(B, graph, src_node, tgt_node, certificate.cardinality,
-                        certificate.dual, allowed, budget_penalty='squared')
+    normalized = graph
+    if any(type(data['weight']) is not int for _, _, data in graph.edges(data=True)):
+        normalized = graph.copy()
+        for _, _, data in normalized.edges(data=True):
+            data['weight'] = int(data['weight'])
+    bqm = ni.nip_to_qubo(int(B), normalized, int(src_node), int(tgt_node),
+                         certificate.cardinality, certificate.dual, allowed,
+                         budget_penalty='squared')
     return bqm, certificate

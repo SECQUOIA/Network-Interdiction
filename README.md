@@ -389,14 +389,19 @@ optimum and the baselines but no QUBO or solver columns. With a hand-picked
 number instead, `run_benchmark.py` still checks that the exact QUBO optimum
 decodes to an optimal interdiction and refuses to write the row otherwise.
 
-### Certified squared penalties and Lean proofs
+### Certified squared penalties and Lean arithmetic lemmas
 
 The linear model remains the default. `certified_squared_qubo()` in
 [`certified_penalties.py`](certified_penalties.py) offers an explicit alternative:
 λ=β=1+sum(capacities) guarantees exact-budget feasibility for integer-capacity
 instances, including budgets with an empty linear window. It adds all pairwise
 interdiction couplings, so it trades sparse structure for an unconditional
-sufficient encoding. The [derivation and machine-checked Lean project](proofs/README.md)
-cover dual repair, the strict linear window and exposed-support characterization,
-and simultaneous squared-budget/dual separation. The helper validates the
-integer arithmetic range; arbitrary hand-chosen coefficients carry no certificate.
+sufficient encoding. The [derivation and Lean project](proofs/README.md) explain
+the formalization boundary explicitly: `proofs/NIPPenalties.lean` machine-checks
+the local single-arc Boolean identities and abstract real-arithmetic/secant
+lemmas (dual-exchange inequality, strict linear window vs. exposed lower support,
+squared cardinality gap, and simultaneous separation), while the graph, cut,
+multi-arc QUBO sum, and compilation bridges are prose derivations corroborated by
+exhaustive small-graph tests in `tests/test_certified_penalties.py`. The helper
+validates integer capacities and the binary64 coefficient-mass range; arbitrary
+hand-chosen coefficients carry no certificate.
