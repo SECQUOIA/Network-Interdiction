@@ -185,6 +185,25 @@ def test_multirep_qaoa_matches_exact_statevector_and_cli_rejects_bad_args(aer, t
     assert err.value.code == 2
 
 
+def test_qiskit_backend_validates_and_pins_aer_thread_options(aer):
+    from types import SimpleNamespace
+    problem = SimpleNamespace(h=np.array([1.0, -1.0]), J={(0, 1): 0.5},
+                              offset=0.0, scale=1.0, num_qubits=2)
+    for bad in (0, -1, True):
+        with pytest.raises(ValueError, match='max_parallel_threads'):
+            aer.QiskitBackend(problem, 1, max_parallel_threads=bad)
+    backend = aer.QiskitBackend(problem, 1, max_parallel_threads=1)
+    assert backend.backend_options['max_parallel_threads'] == 1
+    assert backend.backend_options['max_parallel_experiments'] == 1
+    assert backend.backend_options['max_parallel_shots'] == 1
+    assert backend.estimator.options.backend_options['max_parallel_threads'] == 1
+    assert backend.estimator.options.backend_options['max_parallel_experiments'] == 1
+    assert backend.estimator.options.backend_options['max_parallel_shots'] == 1
+    assert backend.simulator.options.max_parallel_threads == 1
+    assert backend.simulator.options.max_parallel_experiments == 1
+    assert backend.simulator.options.max_parallel_shots == 1
+
+
 def test_qaoa_benchmark_scores_actual_shots_against_shared_reference(aer):
     row = rb.run_case(str(ROOT / 'testcases/tiny_a.flow'), 1, 6, 'brute', ['qaoa'],
                       sa_seed=0, qaoa_options={'shots': 128, 'maxiter': 4})

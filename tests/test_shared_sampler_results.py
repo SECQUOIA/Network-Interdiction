@@ -19,7 +19,8 @@ with DATA.open() as stream:
 def test_shared_sample_provenance_and_coverage():
     manifest = json.loads((ROOT / 'results/shared_sa_qaoa.json').read_text())
     assert hashlib.sha256(DATA.read_bytes()).hexdigest() == manifest['csv_sha256']
-    assert manifest['source_commit'] in DATA.read_text()
+    header_lines = [line for line in DATA.read_text().splitlines() if line.startswith('#')]
+    assert f"# repo commit: {manifest['source_commit']}" in header_lines
     assert [(r['instance'], r['B']) for r in ROWS] == [
         ('testcases/tiny_a.flow', '1'), ('testcases/tiny_b.flow', '2')]
     for path, digest in manifest['input_sha256'].items():
