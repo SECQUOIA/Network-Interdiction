@@ -46,12 +46,16 @@ BASELINES = {
     'Random-Greedy': 'Random_Greedy',
     'LP-Round-Repair': 'LP_Round_Repair',
     'Lagrangian-Feasible': 'Lagrangian_Feasible',
+    'Benders': 'Benders',
+    'Benders (unconverged)': 'Benders',
 }
 
 # Plotting order, and the colour each series has always been drawn in.
 # Greedy takes the dark grey the original palette defined but never used;
 # Random-Greedy is amber, since the palette's other spare (#ff2d55) is too
-# close to SA-Greedy's red to tell apart.
+# close to SA-Greedy's red to tell apart. Unconverged Benders incumbents use
+# a lighter hatched bar so limited/interrupted runs are never conflated with
+# proven optimal Benders runs.
 SERIES_COLORS = {
     'QA': '#99aab5',
     'SA': '#007aff',
@@ -61,6 +65,12 @@ SERIES_COLORS = {
     'Random-Greedy': '#ffcc00',
     'LP-Round-Repair': '#8e44ad',
     'Lagrangian-Feasible': '#16a085',
+    'Benders': '#a65d2a',
+    'Benders (unconverged)': '#d9a066',
+}
+
+SERIES_STYLES = {
+    'Benders (unconverged)': {'hatch': '///', 'edgecolor': '#7f3f19'},
 }
 
 BAR_WIDTH = 0.25
@@ -102,10 +112,41 @@ def available_solvers(frame):
     return present
 
 
+def _benders_status_masks(frame):
+    """Split non-empty Benders rows into converged (`optimal`) vs unconverged.
+
+    When `Benders_status` is absent (legacy CSVs), all non-empty Benders rows
+    plot under `Benders`. When `Benders_status` is present, only rows with
+    `Benders_status == 'optimal'` plot under `Benders`; all other non-empty
+    Benders rows (`time_limit`, `iteration_limit`, `interrupted`, etc.) plot
+    separately under `Benders (unconverged)`.
+    """
+    if 'Benders' not in frame.columns:
+        empty = np.zeros(len(frame), dtype=bool)
+        return empty, empty
+    present = (~frame['Benders'].isna()).to_numpy()
+    if 'Benders_status' not in frame.columns:
+        return present, np.zeros(len(frame), dtype=bool)
+    statuses = frame['Benders_status'].fillna('').astype(str).str.strip().to_numpy()
+    converged = present & (statuses == 'optimal')
+    unconverged = present & ~converged
+    return converged, unconverged
+
+
 def available_baselines(frame):
     """Baseline labels whose column is present and not entirely empty."""
-    return [label for label, column in BASELINES.items()
-            if column in frame.columns and not frame[column].isna().all()]
+    converged_benders, unconverged_benders = _benders_status_masks(frame)
+    present = []
+    for label, column in BASELINES.items():
+        if label == 'Benders':
+            if converged_benders.any():
+                present.append(label)
+        elif label == 'Benders (unconverged)':
+            if unconverged_benders.any():
+                present.append(label)
+        elif column in frame.columns and not frame[column].isna().all():
+            present.append(label)
+    return present
 
 
 def compute_series(frame, solvers, baselines=()):
@@ -145,12 +186,18 @@ def compute_series(frame, solvers, baselines=()):
 
         energy_ratio[label] = (frame[qubo_col] / frame['Opt_QUBO']).to_numpy()
 
+    converged_benders, unconverged_benders = _benders_status_masks(frame)
     for label in baselines:
         # No zero sentinel here: run_benchmark.py always writes a baseline's
         # real surviving flow, and 0 is a legitimate value for it.
         column = BASELINES[label]
         reduction = (frame['maxflow'] - frame[column]) / frame['maxflow']
-        flow_reduction[label] = (reduction / optimal_reduction).to_numpy()
+        values = (reduction / optimal_reduction).to_numpy(dtype=float, copy=True)
+        if label == 'Benders':
+            values = np.where(converged_benders, values, np.nan)
+        elif label == 'Benders (unconverged)':
+            values = np.where(unconverged_benders, values, np.nan)
+        flow_reduction[label] = values
 
     return x_labels, flow_reduction, energy_ratio
 
@@ -172,8 +219,11 @@ def draw(series, x_labels, ylabel, ylim, out_path, reference_line=None):
 
     positions, centres = grouped_bar_positions(len(x_labels), len(series))
     for (label, values), left in zip(series.items(), positions):
-        plt.bar(left, values, width=BAR_WIDTH, edgecolor='white', label=label,
-                color=SERIES_COLORS.get(label))
+        arr = np.asarray(values, dtype=float)
+        mask = np.isfinite(arr)
+        style = {'edgecolor': 'white', **SERIES_STYLES.get(label, {})}
+        plt.bar(left[mask], arr[mask], width=BAR_WIDTH, label=label,
+                color=SERIES_COLORS.get(label), **style)
 
     if reference_line is not None:
         plt.axhline(y=reference_line, color='r', linestyle='dotted')
