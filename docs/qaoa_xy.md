@@ -74,7 +74,7 @@ The bounded comparison uses a common β=max(max capacity, linear λ)+1 for
 all methods. Penalty QAOA and SA use λ inside the exact strict window;
 XY uses λ=0 and fixes the budget through its circuit. If the window is
 empty, the two linear-penalty methods are explicitly marked inapplicable;
-the XY variants still run. The squared alternative in PR #34 is a separate
+the XY variants still run. The separate squared-budget-penalty encoding (PR #24) is a different
 encoding and is not silently substituted in this comparison.
 
 ## API and validation
@@ -137,26 +137,35 @@ records one successful attempt, the result hash, a 600-second outer limit,
 an 8 GiB process limit and single-thread native-library settings. Each
 quantum run used p=1, 20 COBYLA evaluations at most, 1,024 shots and seed 0;
 SA used 1,024 reads and 1,000 sweeps. Source hashes bind the run to commit
-`73502996f878027e4360ed9bd1e52e285fab825e`.
+`5491abdee53f9859f6847076d927156316bcf377`.
 
 | Method | Optimal shots / 1,024: tiny_a | Optimal shots / 1,024: tiny_b | Logical depth: tiny_a / tiny_b |
 |---|---:|---:|---:|
+| Uniform random size-B cut (expected) | 512.0 (2/4) | 273.1 (4/15) | — |
+| Uniform random bitstring (expected) | 128.0 (2/16) | 64.0 (4/64) | — |
 | SA | 1,024 | 752 | — |
-| Penalty QAOA | 220 | 94 | 10 / 10 |
-| XY, basis start | 514 | 286 | 21 / 21 |
-| XY, Dicke start | 574 | 265 | 85 / 361 |
+| Penalty QAOA | 248 | 86 | 7 / 7 |
+| XY, basis start | 511 | 248 | 17 / 17 |
+| XY, Dicke start | 571 | 235 | 85 / 361 |
 
 Both XY variants had exactly B interdictions in every retained shot. The
-penalty variant had exactly B in 382/1,024 shots on tiny_a and 284/1,024 on
-tiny_b; its at-most-B feasibility was 533/1,024 and 436/1,024, respectively.
+penalty variant had exactly B in 384/1,024 shots on tiny_a and 269/1,024 on
+tiny_b; its at-most-B feasibility was 542/1,024 and 426/1,024, respectively.
 All completed methods found optimal flow 5 among the selected raw samples
-and after repair. SA produced more optimal shots than either quantum variant
-on the two ordinary tiny cases. On tiny_b, Dicke's 265 optimal shots were
-also close to the uniform fixed-budget baseline of 4/15, rather than evidence
-of a useful trained improvement.
+and after repair. However, comparing directly against the uniform random
+size-B cut baseline shows that **XY does not outperform random fixed-budget
+sampling here**: on tiny_b, both XY basis (248) and XY Dicke (235) fall
+*below* the uniform size-B expectation of 273.1 (4/15); on tiny_a, XY basis
+(511) sits at the uniform size-B expectation of 512.0 (2/4) — despite
+starting in an already-optimal cut — while XY Dicke (571) is only modestly
+above random and far below SA (1,024 on tiny_a, 752 on tiny_b). Thus the
+apparent gain of XY over penalty QAOA (248 / 86, which compares against the
+unconstrained uniform bitstring baseline of 128.0 / 64.0) reflects fixed-weight
+subspace restriction rather than useful trained QAOA optimization at p=1.
 
 The basis start's first B arcs already attained optimum flow on all three
-cases. Every fixed-budget cut in equal_paths is optimal, so its 1,024/1,024
+cases. Every fixed-budget cut in equal_paths is optimal (uniform size-B
+expectation 1,024.0, uniform bitstring expectation 256.0), so its 1,024/1,024
 optimal XY shots demonstrate feasibility through an empty linear window,
 not optimization performance. The linear methods are explicitly omitted
 there because no strict window exists. The original Gurobi references and
@@ -164,8 +173,8 @@ exhaustive arc-subset values agree on all three cases.
 
 Dicke synthesis costs are visible: its two-qubit counts were 33/90 on the
 two ordinary cases, versus 22/33 for the basis-start XY circuit and 14/21
-for penalty QAOA. On tiny_b, the sampling pipelines took about 0.25 s (SA),
-12.96 s (penalty), 14.20 s (XY basis), and 22.44 s (XY Dicke). These single
+for penalty QAOA. On tiny_b, the sampling pipelines took about 0.22 s (SA),
+12.94 s (penalty), 13.51 s (XY basis), and 19.56 s (XY Dicke). These single
 runs and logical circuits are not a device-time or hardware-fit claim.
 
 Reproduce from the repository root with a fresh output path:
