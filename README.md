@@ -331,7 +331,10 @@ Tied energies retain the sampler's record order.
 For QA, “raw” means the logical samples returned by `EmbeddingComposite`
 after unembedding and its chain-break handling, **before** the adapter's
 classical steepest descent. The adapter continues to apply that descent
-before the existing flow/energy and greedy-repair metrics. Therefore the
+before the existing flow/energy and greedy-repair metrics, while copying each
+originating raw record's `num_occurrences` onto its descended row (without
+aggregating distinct raw records that descend to the same local minimum, so
+legacy top-20 energy selection stays unchanged). Therefore the
 `QA_pre_greedy_feasible_count`, `QA_pre_greedy_samples_examined` and
 `QA_pre_greedy_samples` columns separately describe the actual repair input
 pool, which can differ from raw QPU output. The equivalent `SA_pre_greedy_*`
@@ -403,7 +406,9 @@ was performed.
 [results/raw_feasibility_sa.csv](results/raw_feasibility_sa.csv) is a fresh,
 single-seed SA sample on three of those existing cases, with the selected
 records retained. Its [manifest](results/raw_feasibility_sa.json) pins the
-producing source, input hashes, versions, command and resource limits.
+producing source commit (`8587ae93`), input hashes, versions, command and
+resource limits (the subsequent QA-only post-descent `num_occurrences` fix in
+`solve_qubo_via_dwave.py` does not affect the SA path).
 
 | Instance (budget) | Raw budget-feasible / examined | Best feasible raw flow | Flow after repair |
 | --- | ---: | ---: | ---: |

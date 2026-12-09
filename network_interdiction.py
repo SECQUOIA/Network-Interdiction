@@ -1193,7 +1193,10 @@ def qubo_verify_parameters(name, di_g, curr_λ, src_node, tgt_node, B=2, solver=
         pre_greedy_feasible_count, pre_greedy_samples_examined, pre_greedy_samples
                                 same diagnostics for the pool passed to the
                                 interdiction greedy repair (after classical
-                                steepest descent for QA; identical to raw for SA)
+                                steepest descent for QA, preserving each
+                                originating raw record's num_occurrences
+                                without aggregating identical descended
+                                minima; identical to raw for SA)
 
     Counts refer to SampleSet records, not occurrence-weighted reads or unique
     bitstrings. Feasibility here means sum(x) <= B only, not QUBO dual feasibility.

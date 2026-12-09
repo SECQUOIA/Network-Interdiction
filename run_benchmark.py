@@ -33,8 +33,10 @@ SA_raw_samples, QA_raw_samples
                 JSON records with energies, occurrence counts, interdicted
                 arcs, actual surviving flows and budget-feasibility flags
 *_pre_greedy_*  corresponding diagnostics for the greedy-repair input pool;
-                for QA this is after classical steepest descent, so it can
-                differ from raw; SA has no descent stage
+                for QA this is after classical steepest descent (retaining each
+                originating raw record's num_occurrences without aggregating
+                identical descended minima), so it can differ from raw; SA has
+                no descent stage
 Greedy          surviving flow after interdicting B arcs greedily from an
                 empty interdiction, one highest-impact arc at a time
 Random_Greedy   best surviving flow over 20 random interdictions (each arc
@@ -557,7 +559,9 @@ def provenance_lines(args, solvers, baselines, rows=()):
                      'the <=20 lowest-energy raw records, not occurrence-weighted reads; '
                      'the examined denominator and record diagnostics are retained')
         lines.append('pre_greedy diagnostics describe the repair input pool; '
-                     'QA includes classical steepest descent, SA equals raw')
+                     'QA includes classical steepest descent (carrying each '
+                     'originating raw record num_occurrences without '
+                     'aggregating identical minima), SA equals raw')
     if args.exact == 'gurobi':
         lines.append(f"Gurobi trajectory solve threads: {args.gurobi_threads}")
     if any(case[2] == 'auto' for case in args.cases):
