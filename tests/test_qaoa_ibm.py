@@ -329,8 +329,11 @@ def test_receipt_persistence_timeout_resume_and_transient_poll_retry(
     tiny_receipt.write_text(json.dumps({
         'schema': 1, 'status': 'submitted', 'job_id': 'paid-tiny-1',
         'backend': 'ibm_mock_qpu', 'execution': 'hardware', 'shots': 64,
-        'variables': tiny_vars, 'metadata': {'backend': 'ibm_mock_qpu', 'num_qubits': len(tiny_vars),
-                                             'transpile_time_sec': 0.02}}))
+        'variables': tiny_vars, 'bqm_sha256': ibm._bqm_digest(tiny_bqm, tiny_vars),
+        'metadata': {'backend': 'ibm_mock_qpu', 'reps': 1, 'theta': [0.3, 0.7],
+                     'max_qubits': 24, 'max_depth': 10000, 'seed_transpiler': 5,
+                     'max_execution_time_sec': 120,
+                     'num_qubits': len(tiny_vars), 'transpile_time_sec': 0.02}}))
     tiny_job = SimpleNamespace(
         job_id=lambda: 'paid-tiny-1',
         in_final_state=lambda: True,
@@ -344,8 +347,205 @@ def test_receipt_persistence_timeout_resume_and_transient_poll_retry(
                     '--qaoa-engine', 'ibm', '--ibm-resume', str(tiny_receipt),
                     '--ibm-timeout', '0', '--case', 'testcases/tiny_a.flow:1:6',
                     '--out', str(out_csv)]) == 0
-    assert 'resumed from saved receipt' in out_csv.read_text()
-    assert 'paid-tiny-1' in out_csv.read_text()
+    csv_text = out_csv.read_text()
+    assert 'resumed from saved receipt' in csv_text
+    assert f'receipt={tiny_receipt}' in csv_text
+    assert 'backend=ibm_mock_qpu' in csv_text
+    assert 'shots=64' in csv_text
+    assert 'theta=[0.3, 0.7]' in csv_text
+    assert 'transpiler seed=5' in csv_text
+    assert 'backend=None' not in csv_text
+    assert 'shots=2500' not in csv_text
+    assert 'paid-tiny-1' in csv_text
+
+
+def test_remote_poll_backoff_bounded_errors_and_receipt_hint(sdk, bqm, monkeypatch, tmp_path, capsys):
+    # 1. Verify remote non-final polling sleeps strictly increase toward 30s cap.
+    sleeps = []
+    monkeypatch.setattr(ibm.time, 'sleep', lambda sec: sleeps.append(sec))
+    states = iter([False, False, False, False, False, False, True])
+    variables = ibm._canonical_variables(bqm)
+    job = SimpleNamespace(
+        job_id=lambda: 'backoff-job-1',
+        in_final_state=lambda: next(states),
+        result=lambda: [SimpleNamespace(data=SimpleNamespace(
+            meas=SimpleNamespace(get_counts=lambda: {'001': 16})))],
+        metrics=lambda: {'usage': {'status': 'ok', 'seconds': 1}})
+    samples = ibm.collect_ibm_job(
+        bqm, job, variables, {'backend': 'ibm_mock_qpu'}, shots=16, local=False,
+        result_timeout_sec=None)
+    assert sum(samples.record.num_occurrences) == 16
+    assert sleeps == pytest.approx([5.0, 7.5, 11.25, 16.875, 25.3125, 30.0])
+
+    # 2. Successful poll resets consecutive error count.
+    sleeps.clear()
+    mixed_states = iter([ConnectionError('502'), ConnectionError('503'), False,
+                         ConnectionError('504'), ConnectionError('502'), True])
+    mixed_job = SimpleNamespace(
+        job_id=lambda: 'mixed-job-2',
+        in_final_state=lambda: (_ for _ in ()).throw(val) if isinstance((val := next(mixed_states)), Exception) else val,
+        result=lambda: [SimpleNamespace(data=SimpleNamespace(
+            meas=SimpleNamespace(get_counts=lambda: {'001': 16})))],
+        metrics=lambda: {'usage': {'status': 'ok', 'seconds': 1}})
+    samples2 = ibm.collect_ibm_job(
+        bqm, mixed_job, variables, {'backend': 'ibm_mock_qpu'}, shots=16, local=False,
+        result_timeout_sec=None, max_poll_errors=3)
+    assert sum(samples2.record.num_occurrences) == 16
+
+    # 3. Persistent poll errors terminate cleanly under result_timeout_sec=None
+    # without leaking error text; receipt_path controls --ibm-resume mention.
+    poll_calls = []
+    def permanent_auth_error():
+        poll_calls.append(1)
+        raise PermissionError('401 secret-bearer-token')
+    broken_job = SimpleNamespace(job_id=lambda: 'broken-job-3', in_final_state=permanent_auth_error)
+    receipt = tmp_path / 'broken_receipt.json'
+    with pytest.raises(RuntimeError, match='broken-job-3') as err:
+        ibm.collect_ibm_job(
+            bqm, broken_job, variables, {'backend': 'ibm_mock_qpu'}, shots=16, local=False,
+            result_timeout_sec=None, max_poll_errors=4, receipt_path=receipt)
+    assert len(poll_calls) == 4
+    assert '401 secret-bearer-token' not in str(err.value)
+    assert str(receipt) in str(err.value)
+    assert '--ibm-resume' in str(err.value)
+    assert 'PermissionError' in capsys.readouterr().err
+
+    poll_calls.clear()
+    with pytest.raises(RuntimeError, match='broken-job-3') as err_no_receipt:
+        ibm.collect_ibm_job(
+            bqm, broken_job, variables, {'backend': 'ibm_mock_qpu'}, shots=16, local=False,
+            result_timeout_sec=None, max_poll_errors=2, receipt_path=None)
+    assert len(poll_calls) == 2
+    assert '--ibm-resume' not in str(err_no_receipt.value)
+    assert 'retrieve_bqm_ibm' in str(err_no_receipt.value)
+
+
+def test_cli_defaults_unlimited_timeout_auto_receipt_dir_and_unique_receipts(
+        sdk, monkeypatch, tmp_path):
+    from qiskit.providers.fake_provider import GenericBackendV2
+    import qiskit_ibm_runtime
+    import run_benchmark as rb
+
+    generic = GenericBackendV2(16, coupling_map=[[i, i+1] for i in range(15)],
+                               basis_gates=['id', 'rz', 'sx', 'x', 'cx'],
+                               noise_info=False, seed=0)
+    class FakeRemoteBackend:
+        name = 'ibm_mock_qpu'
+        num_qubits = 16
+        target = generic.target
+        coupling_map = generic.coupling_map
+        dt = None
+        @property
+        def operation_names(self): return generic.operation_names
+
+    remote = FakeRemoteBackend()
+    tiny_g, tiny_s, tiny_t = rb.ni.read_flow_file('testcases/tiny_a.flow')
+    tiny_bqm = rb.ni.nip_to_qubo(1, tiny_g, tiny_s, tiny_t, 6, 7)
+    tiny_vars = ibm._canonical_variables(tiny_bqm)
+    best_sample = dimod.ExactSolver().sample(tiny_bqm).first.sample
+    bitstring = ''.join(str(int(best_sample[v])) for v in reversed(tiny_vars))
+
+    observed_timeouts = []
+    orig_collect = ibm.collect_ibm_job
+    def spy_collect(*args, **kwargs):
+        observed_timeouts.append(kwargs.get('result_timeout_sec'))
+        return orig_collect(*args, **kwargs)
+    monkeypatch.setattr(ibm, 'collect_ibm_job', spy_collect)
+    monkeypatch.setattr(ibm, 'prepare_circuit', lambda b, bk, **k: (
+        SimpleNamespace(name='isa'), ibm._canonical_variables(b),
+        {'backend': bk.name, 'reps': 1, 'theta': [0.2, 0.4], 'max_qubits': 24,
+         'max_depth': 10000, 'seed_transpiler': 0, 'num_qubits': len(b),
+         'variables': ibm._canonical_variables(b), 'transpile_time_sec': 0.01}))
+
+    job_counter = [0]
+    class MockSampler:
+        def __init__(self, **kwargs): pass
+        def run(self, pubs, shots):
+            job_counter[0] += 1
+            jid = f'auto-job-{job_counter[0]}'
+            return SimpleNamespace(
+                job_id=lambda: jid,
+                in_final_state=lambda: True,
+                result=lambda: [SimpleNamespace(data=SimpleNamespace(
+                    meas=SimpleNamespace(get_counts=lambda: {bitstring: shots})))],
+                metrics=lambda: {'usage': {'status': 'ok', 'seconds': 1}})
+
+    monkeypatch.setattr(sdk, 'Sampler', MockSampler)
+    monkeypatch.setattr(qiskit_ibm_runtime, 'QiskitRuntimeService',
+                        lambda: SimpleNamespace(backend=lambda name: remote))
+
+    out_csv = tmp_path / 'ibm_out.csv'
+    cmd = ['--exact', 'brute', '--solvers', 'qaoa', '--baselines', 'none',
+           '--qaoa-engine', 'ibm', '--ibm-backend', 'ibm_mock_qpu',
+           '--ibm-theta', '0.2', '0.4', '--qaoa-shots', '32',
+           '--allow-ibm-hardware', '--case', 'testcases/tiny_a.flow:1:6',
+           '--out', str(out_csv)]
+    assert rb.main(cmd) == 0
+    assert rb.main(cmd) == 0
+    assert observed_timeouts == [None, None]
+    receipt_dir = tmp_path / 'ibm_receipts'
+    receipts = sorted(receipt_dir.glob('ibm_receipt_*.json'))
+    assert len(receipts) == 2
+    saved_ids = {json.loads(path.read_text())['job_id'] for path in receipts}
+    assert saved_ids == {'auto-job-1', 'auto-job-2'}
+
+
+def test_resume_validation_bqm_digest_and_post_completion_receipt_error(
+        sdk, bqm, monkeypatch, tmp_path, capsys):
+    import qiskit_ibm_runtime
+    import run_benchmark as rb
+
+    # 1. Missing/malformed --ibm-resume fails before contacting QiskitRuntimeService.
+    monkeypatch.setattr(qiskit_ibm_runtime, 'QiskitRuntimeService',
+                        lambda: pytest.fail('service contacted on invalid receipt'))
+    missing = tmp_path / 'does_not_exist.json'
+    with pytest.raises(SystemExit) as err:
+        rb.main(['--exact', 'brute', '--solvers', 'qaoa', '--qaoa-engine', 'ibm',
+                 '--ibm-resume', str(missing), '--case', 'testcases/tiny_a.flow:1:6',
+                 '--out', str(tmp_path / 'out.csv')])
+    assert err.value.code == 2
+    bad_json = tmp_path / 'bad.json'
+    bad_json.write_text('{not valid json')
+    with pytest.raises(SystemExit) as err:
+        rb.main(['--exact', 'brute', '--solvers', 'qaoa', '--qaoa-engine', 'ibm',
+                 '--ibm-resume', str(bad_json), '--case', 'testcases/tiny_a.flow:1:6',
+                 '--out', str(tmp_path / 'out.csv')])
+    assert err.value.code == 2
+
+    # 2. retrieve_bqm_ibm rejects duplicate variables, invalid controls, and wrong BQM digest.
+    variables = ibm._canonical_variables(bqm)
+    dummy_job = SimpleNamespace(
+        job_id=lambda: 'val-job-1', in_final_state=lambda: True,
+        result=lambda: [SimpleNamespace(data=SimpleNamespace(
+            meas=SimpleNamespace(get_counts=lambda: {'001': 16})))],
+        metrics=lambda: {})
+    with pytest.raises(ValueError, match='variables'):
+        ibm.retrieve_bqm_ibm(bqm, job=dummy_job, variables=['first', 'first', 'last', 'middle'], shots=16)
+    with pytest.raises(ValueError, match='shots'):
+        ibm.retrieve_bqm_ibm(bqm, job=dummy_job, variables=variables, shots=True)
+    with pytest.raises(ValueError, match='poll_interval_sec'):
+        ibm.retrieve_bqm_ibm(bqm, job=dummy_job, variables=variables, shots=16, poll_interval_sec=0)
+    with pytest.raises(ValueError, match='result_timeout_sec'):
+        ibm.retrieve_bqm_ibm(bqm, job=dummy_job, variables=variables, shots=16, result_timeout_sec=-1)
+
+    other_bqm = dimod.BQM({'last': -9, 'first': 1, 'middle': 2},
+                          {('last', 'first'): -5, ('first', 'middle'): 1.5,
+                           ('middle', 'last'): 2}, 11, 'BINARY')
+    digest_receipt = tmp_path / 'digest_receipt.json'
+    digest_receipt.write_text(json.dumps({
+        'schema': 1, 'status': 'submitted', 'job_id': 'val-job-1',
+        'backend': 'ibm_mock_qpu', 'execution': 'hardware', 'shots': 16,
+        'variables': variables, 'bqm_sha256': ibm._bqm_digest(bqm, variables),
+        'metadata': {'backend': 'ibm_mock_qpu'}}))
+    with pytest.raises(ValueError, match='BQM digest'):
+        ibm.retrieve_bqm_ibm(other_bqm, receipt_path=digest_receipt, job=dummy_job)
+
+    # 3. Post-completion receipt write failure logs warning and still returns validated samples.
+    monkeypatch.setattr(ibm, '_atomic_write_json',
+                        lambda *a, **k: (_ for _ in ()).throw(OSError('disk full')))
+    recovered = ibm.retrieve_bqm_ibm(bqm, receipt_path=digest_receipt, job=dummy_job)
+    assert sum(recovered.record.num_occurrences) == 16
+    assert 'failed to update completed IBM receipt' in capsys.readouterr().err
 
 
 def test_canonical_variable_and_record_order_in_ibm_path(sdk, monkeypatch):

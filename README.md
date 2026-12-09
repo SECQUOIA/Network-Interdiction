@@ -298,13 +298,18 @@ excessive routed depth before submission, and local simulation is capped at 24
 logical **and active routed** qubits. In multi-case `run_benchmark.py` batches,
 a case whose compiled QUBO exceeds the binding qubit limit skips only its QAOA
 pass (matching Aer) so other solvers/baselines and remaining cases complete.
-When `--ibm-receipt-dir` (or `receipt_path`) is provided, a durable JSON
-receipt is written atomically immediately after submission and before waiting.
-Remote polling uses backoff starting at 5 s (capped at 30 s) and tolerates
-transient poll errors; `--ibm-timeout 0` (`result_timeout_sec=None`) waits
-without timing out queued paid jobs. A finite timeout, error, or interrupt never
-cancels or resubmits the remote job; retrieve and score completed paid jobs
-later via `retrieve_bqm_ibm()` or `run_benchmark.py --qaoa-engine ibm --ibm-resume <receipt.json>`.
+For live CLI hardware runs, durable uniquely named receipt JSONs (including
+the job ID, canonical variables, and BQM SHA-256 digest) are always written
+atomically immediately after submission — defaulting to
+`<dirname(--out)>/ibm_receipts` unless `--ibm-receipt-dir` overrides the
+directory — so repeated runs never overwrite prior paid receipts. Remote
+polling backs off from 5 s up to 30 s, tolerates up to 10 consecutive transient
+status-poll errors before failing cleanly (preserving the job ID and receipt),
+and `--ibm-timeout` defaults to `0` (`result_timeout_sec=None`) so queued paid
+jobs wait without timing out locally. A finite timeout, poll-error limit, or
+interrupt never cancels or resubmits the remote job; retrieve and score
+completed paid jobs later via `retrieve_bqm_ibm()` or
+`run_benchmark.py --qaoa-engine ibm --ibm-resume <receipt.json>`.
 The separate service execution cap excludes queue time. No live account or
 hardware was used to validate this implementation. Tests use actual SDK
 [local mode](https://quantum.cloud.ibm.com/docs/en/guides/local-testing-mode)

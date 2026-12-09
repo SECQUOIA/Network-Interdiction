@@ -149,6 +149,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 
 import dimod
 import networkx as nx
@@ -616,7 +617,7 @@ def repo_commit():
 
 
 def provenance_lines(args, solvers, baselines, rows=(), *, partial=False,
-                     commit=None):
+                     commit=None, ibm_receipt_dir=None, resumed_receipt=None):
     """
     Comment header for the CSV. network_interdiction_plot.py already reads
     the CSV with comment='#', so these lines are stripped on load.
@@ -646,14 +647,46 @@ def provenance_lines(args, solvers, baselines, rows=(), *, partial=False,
         if args.qaoa_engine == 'ibm':
             timeout_label = ('unlimited' if args.ibm_timeout == 0
                              else f'{args.ibm_timeout}s')
-            lines.append(
-                f'QAOA: IBM Runtime fixed angles, backend={args.ibm_backend}, '
-                f'p={args.qaoa_reps}, shots={args.qaoa_shots}, '
-                f'max_qubits={args.qaoa_max_qubits}, max_depth={args.ibm_max_depth}, '
-                f'timeout={timeout_label}, max_execution_time={args.ibm_max_execution_time}s, '
-                f'theta={args.ibm_theta}, transpiler seed={args.seed}; '
-                'canonical variable/record order; no angle optimization; '
-                + ('resumed from saved receipt' if args.ibm_resume else 'hardware submission'))
+            if args.ibm_resume:
+                meta = {}
+                for row in rows:
+                    if row.get('QAOA_metadata'):
+                        meta = json.loads(row['QAOA_metadata'])
+                        break
+                receipt_info = dict(resumed_receipt or {})
+                receipt_meta = dict(receipt_info.get('metadata') or {})
+                merged = {**receipt_meta, **meta}
+                backend_val = merged.get('backend', receipt_info.get('backend', 'unspecified'))
+                reps_val = merged.get('reps', 'unspecified')
+                shots_val = merged.get('shots', receipt_info.get('shots', 'unspecified'))
+                max_q_val = merged.get('max_qubits', 'unspecified')
+                max_d_val = merged.get('max_depth', 'unspecified')
+                max_exec_val = merged.get('max_execution_time_sec', 'unspecified')
+                max_exec_str = (f'{max_exec_val}s' if isinstance(max_exec_val, (int, float))
+                                else str(max_exec_val))
+                theta_val = merged.get('theta', 'unspecified')
+                seed_val = merged.get('seed_transpiler', 'unspecified')
+                job_val = merged.get('job_id', receipt_info.get('job_id', 'unspecified'))
+                lines.append(
+                    f'QAOA: IBM Runtime fixed angles (resumed from saved receipt), '
+                    f'receipt={args.ibm_resume}, job_id={job_val}, '
+                    f'backend={backend_val}, p={reps_val}, shots={shots_val}, '
+                    f'max_qubits={max_q_val}, max_depth={max_d_val}, '
+                    f'timeout={timeout_label}, max_execution_time={max_exec_str}, '
+                    f'theta={theta_val}, transpiler seed={seed_val}; '
+                    'canonical variable/record order; no angle optimization')
+            else:
+                receipt_dir_note = (f', receipt_dir={ibm_receipt_dir}'
+                                    if ibm_receipt_dir else '')
+                lines.append(
+                    f'QAOA: IBM Runtime fixed angles, backend={args.ibm_backend}, '
+                    f'p={args.qaoa_reps}, shots={args.qaoa_shots}, '
+                    f'max_qubits={args.qaoa_max_qubits}, max_depth={args.ibm_max_depth}, '
+                    f'timeout={timeout_label}, max_execution_time={args.ibm_max_execution_time}s, '
+                    f'theta={args.ibm_theta}, transpiler seed={args.seed}'
+                    f'{receipt_dir_note}; '
+                    'canonical variable/record order; no angle optimization; '
+                    'hardware submission')
             lines.append('QAOA_time_sec includes transpilation/submission/queue/results; '
                          'QAOA_metadata records job ID, routed resources and service usage '
                          '(accounting, not circuit duration); no automatic resubmission')
@@ -766,10 +799,10 @@ def main(argv=None):
     parser.add_argument('--ibm-theta', type=float, nargs='+',
                         help='2*p fixed angles in beta-then-gamma order, same normalized Hamiltonian')
     parser.add_argument('--ibm-max-depth', type=int, default=10000)
-    parser.add_argument('--ibm-timeout', type=float, default=300,
-                        help='cooperative result-polling timeout in seconds (0 = wait '
-                             'until completion without timing out queued jobs; does not '
-                             'cancel remote jobs)')
+    parser.add_argument('--ibm-timeout', type=float, default=0,
+                        help='cooperative result-polling timeout in seconds (default: 0 = '
+                             'wait until completion without timing out queued jobs; does '
+                             'not cancel remote jobs)')
     parser.add_argument('--ibm-max-execution-time', type=int, default=300,
                         help='per-job service execution cap in seconds, excluding queue time')
     parser.add_argument('--allow-ibm-hardware', action='store_true',
@@ -781,7 +814,8 @@ def main(argv=None):
     parser.add_argument('--ibm-dry-run', action='store_true',
                         help='validate IBM options and planned job count/budget without connecting or submitting')
     parser.add_argument('--ibm-receipt-dir',
-                        help='directory to persist durable IBM job receipt JSONs immediately after submission')
+                        help='directory to persist durable IBM job receipt JSONs immediately after '
+                             'submission (default: <dirname(--out)>/ibm_receipts for live IBM runs)')
     parser.add_argument('--ibm-resume',
                         help='retrieve and score a previously submitted IBM job from its saved receipt JSON (single case)')
     parser.add_argument(
@@ -816,16 +850,32 @@ def main(argv=None):
     qaoa_options = dict(reps=args.qaoa_reps, shots=args.qaoa_shots,
                         maxiter=args.qaoa_maxiter, max_qubits=args.qaoa_max_qubits,
                         threads=args.qaoa_threads)
+    ibm_receipt_dir = None
+    resumed_receipt = None
     if 'qaoa' in solvers:
         try:
             if args.qaoa_engine == 'ibm':
-                from qaoa_ibm import validate_options as validate_ibm_options
+                from qaoa_ibm import (validate_options as validate_ibm_options,
+                                      _validate_shots)
                 result_timeout = None if args.ibm_timeout == 0 else args.ibm_timeout
                 if args.ibm_resume:
                     if len(args.cases) != 1:
                         raise ValueError('--ibm-resume requires exactly one --case matching the saved receipt')
                     if result_timeout is not None and (not math.isfinite(result_timeout) or result_timeout <= 0):
                         raise ValueError('--ibm-timeout must be 0 or finite and positive')
+                    try:
+                        with open(args.ibm_resume, 'r', encoding='utf-8') as handle:
+                            resumed_receipt = json.load(handle)
+                    except (OSError, json.JSONDecodeError) as error:
+                        raise ValueError(
+                            f'cannot read --ibm-resume receipt {args.ibm_resume!r}: {error}') from None
+                    if (not isinstance(resumed_receipt, dict)
+                            or not resumed_receipt.get('job_id')
+                            or not isinstance(resumed_receipt.get('variables'), list)):
+                        raise ValueError(
+                            f'--ibm-resume receipt {args.ibm_resume!r} must be a JSON object '
+                            'containing job_id, variables, and shots')
+                    _validate_shots(resumed_receipt.get('shots'))
                     qaoa_options = dict(engine='ibm', resume=True,
                                         receipt_path=args.ibm_resume,
                                         result_timeout_sec=result_timeout)
@@ -836,6 +886,9 @@ def main(argv=None):
                         raise ValueError('--ibm-max-jobs must be >= 1')
                     if args.ibm_max_total_execution_time < 1:
                         raise ValueError('--ibm-max-total-execution-time must be >= 1')
+                    ibm_receipt_dir = (
+                        args.ibm_receipt_dir
+                        or os.path.join(os.path.dirname(args.out) or '.', 'ibm_receipts'))
                     qaoa_options = dict(
                         theta=args.ibm_theta, reps=args.qaoa_reps,
                         shots=args.qaoa_shots, max_qubits=args.qaoa_max_qubits,
@@ -857,7 +910,8 @@ def main(argv=None):
                     if args.ibm_dry_run:
                         print(f'IBM dry run OK: backend={args.ibm_backend}, '
                               f'planned_jobs={planned_jobs}, shots={args.qaoa_shots}, '
-                              f'max_total_execution_time={planned_exec}s; no service contacted.')
+                              f'max_total_execution_time={planned_exec}s, '
+                              f'receipt_dir={ibm_receipt_dir}; no service contacted.')
                         return 0
                     if not args.allow_ibm_hardware:
                         raise ValueError(
@@ -884,16 +938,19 @@ def main(argv=None):
     # Capture repo commit before per-case flushes so writing to an already-tracked
     # --out CSV does not mark subsequent flushes of a clean checkout as '-dirty'.
     commit = repo_commit()
+    run_tag = (f"{datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
+               f"_{uuid.uuid4().hex[:8]}")
     rows = []
     try:
         for case_idx, (instance, B, curr_λ) in enumerate(args.cases):
             print(f'=== {instance} B={B} lambda={curr_λ} ===')
             case_qaoa = dict(qaoa_options)
             if ('qaoa' in solvers and args.qaoa_engine == 'ibm'
-                    and not args.ibm_resume and args.ibm_receipt_dir):
+                    and not args.ibm_resume and ibm_receipt_dir):
                 stem = os.path.splitext(os.path.basename(instance))[0]
                 case_qaoa['receipt_path'] = os.path.join(
-                    args.ibm_receipt_dir, f'ibm_receipt_{case_idx}_{stem}_B{B}.json')
+                    ibm_receipt_dir,
+                    f'ibm_receipt_{run_tag}_{case_idx}_{stem}_B{B}.json')
             rows.append(run_case(instance, B, curr_λ, args.exact, solvers,
                                  args.max_exact_vars, baselines, rng,
                                  sa_seed=args.seed,
@@ -905,7 +962,9 @@ def main(argv=None):
             write_csv(args.out, rows,
                       provenance_lines(args, solvers, baselines, rows,
                                        partial=len(rows) < len(args.cases),
-                                       commit=commit))
+                                       commit=commit,
+                                       ibm_receipt_dir=ibm_receipt_dir,
+                                       resumed_receipt=resumed_receipt))
     except BaseException:
         if rows:
             print(f'Preserved {len(rows)} completed row(s) in {args.out} '
