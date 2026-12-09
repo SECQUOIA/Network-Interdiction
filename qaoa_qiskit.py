@@ -49,7 +49,7 @@ def cost_operator(problem):
     terms = [('Z', [i], coeff / scale)
              for i, coeff in enumerate(problem.h) if coeff != 0]
     terms += [('ZZ', [i, j], coeff / scale)
-              for (i, j), coeff in sorted(problem.J.items())]
+              for (i, j), coeff in problem.J.items()]
     return SparsePauliOp.from_sparse_list(terms, num_qubits=problem.num_qubits)
 
 
