@@ -180,6 +180,7 @@ runs and logical circuits are not a device-time or hardware-fit claim.
 Reproduce from the repository root with a fresh output path:
 
 ```sh
+OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 \
 python run_xy_comparison.py \
   --case testcases/tiny_a.flow:1 --case testcases/tiny_b.flow:2 \
   --case testcases/equal_paths.flow:1 --reps 1 --shots 1024 \
