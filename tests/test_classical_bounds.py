@@ -151,7 +151,7 @@ def test_all_solver_and_baseline_bars_do_not_overlap_adjacent_instances(tmp_path
     output = tmp_path / 'all_series.pdf'
     plot.draw(series, ['first instance', 'second instance'], 'Flow reduction',
               (0, 1.1), output)
-    assert len(bars) == 16
+    assert len(bars) == 2 * len(plot.SERIES_COLORS)
     # Matplotlib emits one rectangle per instance for each series. Compare
     # the actual rendered extents, independently of the position helper.
     first_group, second_group = bars[::2], bars[1::2]
@@ -512,3 +512,45 @@ def test_bound_conflict_in_one_case_does_not_end_a_multi_case_run(
     assert frame.LP_Round_Repair_gap.isna().all()
     assert (frame.LP_lower_bound == 1000.0).all()
     assert '# Bound_conflicts:' in out.read_text()
+
+
+def test_unconverged_benders_plotted_distinctly_from_converged(tmp_path, monkeypatch):
+    mixed_csv = tmp_path / 'benders_mixed.csv'
+    pandas.DataFrame([
+        {'V': 4, 'E': 4, 'B': 1, 'Opt_NIP': 5, 'Opt_QUBO': -1, 'maxflow': 10,
+         'Benders': 5, 'Benders_status': 'optimal'},
+        {'V': 5, 'E': 6, 'B': 1, 'Opt_NIP': 4, 'Opt_QUBO': -1, 'maxflow': 10,
+         'Benders': 7, 'Benders_status': 'time_limit'},
+        {'V': 6, 'E': 8, 'B': 2, 'Opt_NIP': 2, 'Opt_QUBO': -1, 'maxflow': 10,
+         'Benders': 6, 'Benders_status': 'iteration_limit'},
+    ]).to_csv(mixed_csv, index=False)
+
+    frame = plot.load_results(mixed_csv)
+    baselines = plot.available_baselines(frame)
+    assert baselines == ['Benders', 'Benders (unconverged)']
+    _, flow_reduction, _ = plot.compute_series(frame, [], baselines)
+    assert flow_reduction['Benders'][0] == pytest.approx(1.0)
+    assert pandas.isna(flow_reduction['Benders'][1])
+    assert pandas.isna(flow_reduction['Benders'][2])
+    assert pandas.isna(flow_reduction['Benders (unconverged)'][0])
+    assert flow_reduction['Benders (unconverged)'][1] == pytest.approx(0.5)
+    assert flow_reduction['Benders (unconverged)'][2] == pytest.approx(0.5)
+
+    captured = {}
+    save = plot.plt.savefig
+    def capture(path):
+        ax = plot.plt.gca()
+        captured['labels'] = [t.get_text() for t in ax.get_legend().get_texts()]
+        captured['hatches'] = [p.get_hatch() for p in ax.patches]
+        save(path)
+    monkeypatch.setattr(plot.plt, 'savefig', capture)
+    assert plot.main(['--csv', str(mixed_csv), '--outdir', str(tmp_path)]) == 0
+    assert captured['labels'] == ['Benders', 'Benders (unconverged)']
+    assert captured['hatches'] == [None, '///', '///']
+
+    # All-converged CSV omits the unconverged series; legacy CSV without
+    # Benders_status still plots under 'Benders'.
+    converged_only = frame.iloc[[0]].copy()
+    assert plot.available_baselines(converged_only) == ['Benders']
+    legacy = frame.drop(columns=['Benders_status'])
+    assert plot.available_baselines(legacy) == ['Benders']
