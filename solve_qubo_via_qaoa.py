@@ -1,4 +1,4 @@
-"""Sample a binary BQM with the existing Qiskit Aer penalty-QAOA backend.
+"""Sample a binary BQM with Aer QAOA and optional fixed-weight XY mixing.
 
 This adapter trains and samples only. Exact NIP references and greedy repair
 belong to run_benchmark/qubo_verify_parameters, so they are shared with SA/QA/QCI
@@ -51,7 +51,8 @@ def validate_bqm(bqm, max_qubits):
 
 
 def solve_bqm_qaoa(bqm, *, reps=1, shots=2500, maxiter=100, seed=0, max_qubits=24,
-                   threads=1):
+                   threads=1, fixed_weight_variables=None, hamming_weight=None,
+                   initial_state='basis'):
     """Return raw SampleSet records with original BQM energies and run metadata.
 
     Uses canonical variable order, pinned Aer parallelism (default 1 thread)
@@ -62,17 +63,34 @@ def solve_bqm_qaoa(bqm, *, reps=1, shots=2500, maxiter=100, seed=0, max_qubits=2
     memory guard, not a hardware-fit claim. Stage times separately record
     framework import, Hamiltonian/circuit construction, angle training, and
     shot sampling wall times.
+
+    An optional fixed-weight variable register selects the XY mixer. Its
+    Hamming weight is enforced by state preparation and gates; the caller
+    supplies the appropriate objective and is responsible for any remaining
+    penalties. This does not silently change the BQM or its energy units.
     """
     validate_options(reps=reps, shots=shots, maxiter=maxiter, seed=seed,
                      max_qubits=max_qubits, threads=threads)
     validate_bqm(bqm, max_qubits)
+    variables = _canonical_variables(bqm)
+    mixer = None
+    labels = None
+    if fixed_weight_variables is not None:
+        from qaoa_xy import FixedWeightMixer
+        labels = tuple(fixed_weight_variables)
+        if any(v not in variables for v in labels):
+            raise ValueError('fixed-weight variables must belong to the BQM')
+        mixer = FixedWeightMixer(tuple(variables.index(v) for v in labels),
+                                 hamming_weight, initial_state)
+        mixer.validate(len(variables))
+    elif hamming_weight is not None or initial_state != 'basis':
+        raise ValueError('fixed-weight settings require a variable register')
     import_start = time.perf_counter()
     import qaoa_common as qc
     from qaoa_qiskit import QiskitBackend
     import_time = time.perf_counter() - import_start
 
     start = time.perf_counter()
-    variables = _canonical_variables(bqm)
     h, J, offset = qc.ising_from_bqm(bqm, variables)
     J = dict(sorted(J.items()))
     scale = float(max(np.max(np.abs(h)), max(map(abs, J.values()), default=0)))
@@ -80,7 +98,8 @@ def solve_bqm_qaoa(bqm, *, reps=1, shots=2500, maxiter=100, seed=0, max_qubits=2
         raise ValueError('QAOA needs a nonconstant Hamiltonian with finite coefficients')
     # QiskitBackend's cost protocol only needs these fields, not NIP references.
     problem = SimpleNamespace(h=h, J=J, offset=offset, scale=scale, num_qubits=len(variables))
-    backend = QiskitBackend(problem, int(reps), max_parallel_threads=int(threads))
+    backend = QiskitBackend(problem, int(reps), max_parallel_threads=int(threads),
+                            fixed_weight=mixer)
     build_time = time.perf_counter() - start
     start = time.perf_counter()
     theta, value, evaluations = qc.optimize_angles(
@@ -110,6 +129,12 @@ def solve_bqm_qaoa(bqm, *, reps=1, shots=2500, maxiter=100, seed=0, max_qubits=2
         'qiskit': importlib.metadata.version('qiskit'),
         'qiskit_aer': importlib.metadata.version('qiskit-aer'),
     }
+    if mixer is not None:
+        metadata['mixer'] = 'parity-partitioned XY ring on register; X elsewhere'
+        metadata['fixed_weight_variables'] = list(labels)
+        metadata['fixed_weight_qubits'] = list(mixer.qubits)
+        metadata['hamming_weight'] = int(mixer.weight)
+        metadata['initial_state'] = mixer.initial
     return dimod.SampleSet.from_samples_bqm(
         ([bits for bits, _ in ordered], variables), bqm,
         num_occurrences=[n for _, n in ordered],
