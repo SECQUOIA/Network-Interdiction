@@ -427,15 +427,25 @@ def run_case(instance, B, curr_λ, exact_backend, solvers,
     dedicated solve on `gurobi_threads` threads.
     """
     di_g, src_node, tgt_node = ni.read_flow_file(instance)
+    solvers = list(solvers)
 
     if 'qaoa' in solvers:
-        from solve_qubo_via_qaoa import validate_options, validate_bqm
-        options = qaoa_options or {}
+        from solve_qubo_via_qaoa import validate_options
+        options = dict(qaoa_options or {})
+        if 'seed' in options:
+            raise ValueError(
+                "pass QAOA seed via 'sa_seed' / '--seed', not inside qaoa_options")
         validate_options(seed=0 if sa_seed is None else sa_seed, **options)
-        # Positive placeholders count actual compiled variables before an exact
-        # reference or penalty-window scan can dispatch expensive solves.
+        max_qubits = options.get('max_qubits', 24)
+        # Positive placeholders count actual compiled variables before dispatching
+        # QAOA. If one case exceeds max_qubits, skip only its QAOA pass so other
+        # solvers/baselines on this row and remaining batch cases still complete.
         sizing_bqm = ni.nip_to_qubo(B, di_g, src_node, tgt_node, 1, 2)
-        validate_bqm(sizing_bqm, options.get('max_qubits', 24))
+        if len(sizing_bqm) > max_qubits:
+            print(f'{instance} B={B}: compiled QUBO has {len(sizing_bqm)} '
+                  f'variables (> max_qubits={max_qubits}); skipping QAOA pass '
+                  f'for this row', file=sys.stderr)
+            solvers = [s for s in solvers if s != 'qaoa']
 
     row = {column: '' for column in CSV_COLUMNS}
     row.update({
@@ -613,9 +623,17 @@ def provenance_lines(args, solvers, baselines, rows=(), *, partial=False):
     if 'qaoa' in solvers:
         lines.append(f'QAOA: Qiskit Aer statevector, p={args.qaoa_reps}, '
                      f'shots={args.qaoa_shots}, COBYLA maxiter={args.qaoa_maxiter}, '
-                     f'max_qubits={args.qaoa_max_qubits}, seed={args.seed}; no hardware')
-        lines.append('QAOA_time_sec includes circuit building/training/shots; '
+                     f'max_qubits={args.qaoa_max_qubits}, threads={args.qaoa_threads}, '
+                     f'seed={args.seed}; canonical variable/record order; no hardware')
+        lines.append('QAOA_time_sec includes framework import and circuit building/training/shots; '
                      'QAOA_metadata records stage times, angles and logical circuit resources')
+        skipped_qaoa = [f"{row['instance']} B={row['B']}"
+                        for row in rows
+                        if row['lambda'] != '' and row['QAOA_metadata'] == '']
+        if skipped_qaoa:
+            lines.append(
+                f"skipped QAOA pass (> --qaoa-max-qubits {args.qaoa_max_qubits}): "
+                f"{'; '.join(skipped_qaoa)}")
     if solvers:
         lines.append('raw feasibility counts budget-feasible SampleSet records among '
                      'the <=20 lowest-energy raw records, not occurrence-weighted reads; '
@@ -702,6 +720,9 @@ def main(argv=None):
                         help='COBYLA evaluation limit; at least 2*reps+2 (default: 100)')
     parser.add_argument('--qaoa-max-qubits', type=int, default=24,
                         help='statevector variable limit, at most 24 (default: 24)')
+    parser.add_argument('--qaoa-threads', type=int, default=1,
+                        help='Aer max_parallel_threads for QAOA (default: 1 for '
+                             'host-independent reproducibility)')
     parser.add_argument(
         '--baselines', type=parse_baselines, default='greedy,random',
         metavar='greedy[,random]',
@@ -732,7 +753,8 @@ def main(argv=None):
                        relaxation_schedule=args.qci_relaxation_schedule,
                        timeout_sec=args.qci_timeout)
     qaoa_options = dict(reps=args.qaoa_reps, shots=args.qaoa_shots,
-                        maxiter=args.qaoa_maxiter, max_qubits=args.qaoa_max_qubits)
+                        maxiter=args.qaoa_maxiter, max_qubits=args.qaoa_max_qubits,
+                        threads=args.qaoa_threads)
     if 'qaoa' in solvers:
         from solve_qubo_via_qaoa import validate_options
         try:

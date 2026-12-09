@@ -1207,12 +1207,14 @@ def qubo_verify_parameters(name, di_g, curr_λ, src_node, tgt_node, B=2, solver=
     bitstrings. Feasibility here means sum(x) <= B only, not QUBO dual feasibility.
     Short SampleSets use every available record; an empty set raises ValueError.
 
-    ``seed`` seeds SA and QAOA (ignored for 'qa'/'qci').
+    ``seed`` seeds SA and QAOA (ignored for 'qa'/'qci'); ``seed=None`` leaves
+    SA unseeded and defaults to 0 for QAOA.
     ``qci_options`` is passed to solve_bqm_qci; that path submits one hardware
     job through the separate SDK environment. Its sampler time includes worker
     startup, authentication, upload, queue and result retrieval.
-    ``qaoa_options`` configures solve_bqm_qaoa; seed also seeds its measurements.
-    Its sampler time includes circuit construction, angle optimization and shots.
+    ``qaoa_options`` configures solve_bqm_qaoa (do not include ``'seed'``; use
+    the ``seed`` argument instead). Its sampler time includes framework import,
+    circuit construction, angle optimization and shots.
     Neither time includes building the QUBO, matching Gurobi's Runtime,
     which excludes building the model.
 
@@ -1296,8 +1298,12 @@ def qubo_verify_parameters(name, di_g, curr_λ, src_node, tgt_node, B=2, solver=
             sampleset = raw_sampleset = solve_bqm_qci(bqm, **(qci_options or {}))
         elif solver == 'qaoa':
             from solve_qubo_via_qaoa import solve_bqm_qaoa
+            options = dict(qaoa_options or {})
+            if 'seed' in options:
+                raise ValueError(
+                    "pass QAOA seed via the 'seed' argument, not inside qaoa_options")
             sampleset = raw_sampleset = solve_bqm_qaoa(
-                bqm, seed=0 if seed is None else seed, **(qaoa_options or {}))
+                bqm, seed=0 if seed is None else seed, **options)
         else:
             sampleset, raw_sampleset = solve_qubo_via_dwave.solve_bqm_dwave(
                 bqm, solver, seed=seed, return_raw=True)
