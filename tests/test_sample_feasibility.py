@@ -64,23 +64,37 @@ def test_only_the_best_twenty_records_contribute(monkeypatch):
 
 
 def test_qa_raw_count_precedes_classical_descent(monkeypatch):
-    raw = samples([[0, 1], [0, 1, 2]])
-    processed = samples([[], [0]])
+    raw = samples([[0, 1], [0, 1, 2]], energies=[1.5, 4.0], occurrences=[11, 7])
+    processed = samples([[], [0]], energies=[1.0, 2.0], occurrences=[11, 7])
     result = run(monkeypatch, raw, processed, solver='qa')
     assert result['raw_feasible_count'] == 0
     assert result['pre_greedy_feasible_count'] == 2
     assert result['raw_samples_examined'] == result['pre_greedy_samples_examined'] == 2
     assert result['best_obj_before_greedy'] == 5
     assert result['raw_samples'] != result['pre_greedy_samples']
+    graph, source, sink = fixture()
+    assert [r['energy'] for r in result['raw_samples']] == [1.5, 4.0]
+    assert [r['num_occurrences'] for r in result['raw_samples']] == [11, 7]
+    for record in result['raw_samples']:
+        assert record['flow'] == rb.max_flow(graph, source, sink, record['interdicted_edges'])
+        assert record['budget_feasible'] is False
     row = rb.run_case(str(ROOT / 'testcases/tiny_a.flow'), 1, 6, 'brute', ['qa'])
     assert row['QA_raw_feasible_count'] == 0
     assert row['QA_pre_greedy_feasible_count'] == 2
     assert row['QA_NIP(advantage1)'] == 5
-    assert len(json.loads(row['QA_raw_samples'])) == row['QA_raw_samples_examined'] == 2
+    raw_csv_records = json.loads(row['QA_raw_samples'])
+    assert len(raw_csv_records) == row['QA_raw_samples_examined'] == 2
+    assert [r['energy'] for r in raw_csv_records] == [1.5, 4.0]
+    assert [r['num_occurrences'] for r in raw_csv_records] == [11, 7]
+    for record in raw_csv_records:
+        assert record['flow'] == rb.max_flow(
+            graph, source, sink, [tuple(e) for e in record['interdicted_edges']])
+        assert record['budget_feasible'] is False
 
 
 def test_qa_adapter_preserves_raw_samples_without_changing_default_return(monkeypatch):
-    raw, processed = samples([[0, 1]]), samples([[0]])
+    raw = samples([[0, 1]], occurrences=[25])
+    processed = samples([[0]], occurrences=[1])
     calls = []
     def qpu_sample(bqm, **kwargs):
         calls.append(kwargs)
@@ -92,8 +106,13 @@ def test_qa_adapter_preserves_raw_samples_without_changing_default_return(monkey
     monkeypatch.setattr(dwave, 'EmbeddingComposite', lambda qpu: SimpleNamespace(sample=qpu_sample))
     monkeypatch.setattr(dwave, 'SteepestDescentSolver', lambda: SimpleNamespace(sample=descent))
     bqm = dimod.BinaryQuadraticModel({'x': 1}, {}, 0, dimod.BINARY)
-    assert dwave.solve_bqm_dwave(bqm, 'qa') is processed
-    assert dwave.solve_bqm_dwave(bqm, 'qa', return_raw=True) == (processed, raw)
+    default_out = dwave.solve_bqm_dwave(bqm, 'qa')
+    pair_out, original = dwave.solve_bqm_dwave(bqm, 'qa', return_raw=True)
+    assert original is raw
+    assert list(default_out.record.num_occurrences) == [25]
+    assert list(pair_out.record.num_occurrences) == [25]
+    assert list(processed.record.num_occurrences) == [1]
+    assert default_out == pair_out
     assert calls == [{'num_reads': 2500, 'annealing_time': 50}] * 2
 
 
@@ -105,7 +124,7 @@ def test_empty_samples_fail_clearly_before_repair(monkeypatch):
 
 
 def test_qa_descent_preserves_original_records_with_real_postprocessor(monkeypatch):
-    raw = samples([[0, 1], []])
+    raw = samples([[0, 1], []], occurrences=[50, 3])
     before = raw.record.copy()
     monkeypatch.setattr(dwave, 'DWaveSampler', lambda **kwargs: object())
     monkeypatch.setattr(dwave, 'EmbeddingComposite', lambda qpu:
@@ -116,6 +135,7 @@ def test_qa_descent_preserves_original_records_with_real_postprocessor(monkeypat
     assert original is raw and processed is not raw
     import numpy as np
     assert np.array_equal(raw.record, before)
+    assert list(processed.record.num_occurrences) == [50, 3]
 
 
 def test_empty_lambda_window_does_not_dispatch_or_fabricate_counts(monkeypatch, tmp_path):

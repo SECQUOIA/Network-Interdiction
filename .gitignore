@@ -211,3 +211,8 @@ __marimo__/
 # are not.
 *_flow_reduction.pdf
 *_qubo_energy.pdf
+
+# The paper draft and the work log are kept locally for now, not in the
+# repository. Earlier versions remain in the Git history.
+/paper/
+/worklog/
