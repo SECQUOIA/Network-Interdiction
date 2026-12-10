@@ -1,6 +1,20 @@
 # Network-Interdiction
 Algorithms for solving maximum flow network interdiction problem with qubo-based solvers.
 
+## License
+
+The project's original code is licensed under the
+[Apache License, Version 2.0](LICENSE) (see also [NOTICE](NOTICE)).
+
+Third-party code and materials retain their own licenses and attribution.
+In particular, [qaoa_gat.py](qaoa_gat.py) adapts the upstream GAT implementation
+from `jxsoortha/QAOA-Parameter-Transfer-via-GAT` under
+[Apache-2.0](third_party/gat/LICENSE); its source header and [NOTICE](NOTICE)
+record the upstream revision and local changes. Bundled Roboto fonts under
+`slides/network_interdiction_update/assets/fonts/` remain licensed under the
+[SIL Open Font License, Version 1.1](slides/network_interdiction_update/assets/fonts/OFL.txt).
+External solver packages and services retain their own terms.
+
 ## Offline minor-embedding resources
 
 [profile_embedding.py](profile_embedding.py) measures logical-to-physical qubit
