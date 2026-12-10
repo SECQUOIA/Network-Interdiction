@@ -678,7 +678,12 @@ one, as in the quantum-preconditioning notebook). Its sections:
    Lagrangian search's best plan on all 50 large and mid-size cases
    ([results/classical_bounds.csv](results/classical_bounds.csv), from
    `run_benchmark.py --exact gurobi --solvers none --baselines
-   greedy,lp,lagrangian`; its header records the exact command).
+   greedy,lp,lagrangian`; its header records the exact command), and why
+   the LP is exact on them: the LP bound equals the lower convex envelope
+   of each network's flow-versus-budget curve
+   ([results/budget_curves.csv](results/budget_curves.csv), from
+   [budget_curves.py](budget_curves.py), whose docstring gives the
+   argument).
 
 The figures are drawn by [results_plots.py](results_plots.py) and saved to
 [figures/](figures/). They carry no titles; the notebook text states each
