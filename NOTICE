@@ -1,0 +1,18 @@
+Network-Interdiction
+Copyright 2026 Network-Interdiction contributors
+
+This product includes software developed by the Network-Interdiction
+contributors.
+
+Third-party notices:
+
+- qaoa_gat.py adapts code from jxsoortha/QAOA-Parameter-Transfer-via-GAT
+  (commit ab8434ffcb2cfcac16d136d8677f327752d9ca8d,
+  pennylane-MIS/qaoa_pytorch_model.py and 4-gan_stratified.py),
+  licensed under the Apache License, Version 2.0
+  (see third_party/gat/LICENSE).
+
+- Bundled Roboto font files in slides/network_interdiction_update/assets/fonts/
+  are Copyright 2011 The Roboto Project Authors and licensed under the
+  SIL Open Font License, Version 1.1
+  (see slides/network_interdiction_update/assets/fonts/OFL.txt).
