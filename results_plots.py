@@ -727,3 +727,113 @@ def plot_budget_curves(curves: pd.DataFrame, bounds: pd.DataFrame) -> plt.Figure
     framed_legend(fig, handles, ncol=2, y=0.0)
     fig.tight_layout(rect=(0, 0.055, 1, 1))
     return fig
+
+
+# ── networks where the LP falls short (lp_gap_instances.py) ──────────────────
+EXISTING = "existing networks"
+LP_GAP_PLANS = {  # label: (column, summary column)
+    "LP round + repair": ("LP_Round_Repair", "round_repair_optimal"),
+    "Lagrangian best plan": ("Lagrangian_Feasible", "lagrangian_plan_optimal"),
+    "Greedy from scratch": ("Greedy", "greedy_optimal"),
+}
+
+
+def load_lp_gap() -> pd.DataFrame:
+    """
+    results/lp_gap_cases.csv: every budget from 1 to K of the 30 two-wall
+    networks in testcases/lp_gap/, and the 6 budgets of the existing networks
+    where f lies above its envelope. Adds K (empty for existing networks),
+    the group, a label, and lp_short_pct, how far the LP bound lies below the
+    optimum (0 when the optimum is 0).
+    """
+    df = pd.read_csv(RESULTS / "lp_gap_cases.csv", comment="#")
+    df["K"] = pd.to_numeric(df["instance"].str.extract(r"twowall_K(\d+)_")[0])
+    df["group"] = np.where(df["K"].isna(), EXISTING,
+                           "two-wall, K = " + df["K"].astype("Int64").astype(str))
+    df["case"] = df["instance"].map(lambda path: Path(path).stem) \
+        + " B=" + df["B"].astype(str)
+    opt = df["Opt_NIP"]
+    df["lp_short_pct"] = np.where(opt > 0, 100 * (1 - df["LP_lower_bound"] / opt.where(opt > 0)), 0.0)
+    return df
+
+
+def lp_gap_summary(cases: pd.DataFrame) -> pd.DataFrame:
+    """
+    Per group: networks and cases, the cases where the LP bound lies below
+    the optimum and its worst shortfall, the cases where each plan is
+    optimal, the cases with a valid QUBO penalty lambda, and Gurobi's
+    slowest solve.
+    """
+    rows = []
+    for group, part in cases.groupby("group", sort=False):
+        opt = part["Opt_NIP"]
+        row = {"group": group, "networks": part["instance"].nunique(),
+               "cases": len(part),
+               "lp_short": int((part["lp_short_pct"] > 1e-7).sum()),
+               "worst_lp_short_pct": part["lp_short_pct"].max()}
+        for column, name in LP_GAP_PLANS.values():
+            row[name] = int((part[column] == opt).sum())
+        row["valid_lambda"] = int(part["lambda"].notna().sum())
+        row["slowest_gurobi_sec"] = part["Gurobi_time_sec"].max()
+        rows.append(row)
+    return pd.DataFrame(rows).set_index("group")
+
+
+K_COLOURS = ["#6BAED6", "#4292C6", "#2171B5", "#08519C", "#08306B"]
+BUDGET_GROUPS = {"budgets 1 to K − 1": C_ALERT, "budget K": C_REFERENCE}
+
+
+def plot_lp_gap(cases: pd.DataFrame) -> plt.Figure:
+    """
+    Two-wall networks only. Left: how far the LP bound lies below the
+    optimum at each budget from 1 to K - 1, against B/K, one colour per K
+    (dots are cases, lines their medians); at B = K both are 0. Right: the
+    share of cases where each plan is optimal, at budgets below K and at K.
+    """
+    walls = cases[cases["K"].notna()].copy()
+    walls["x"] = walls["B"] / walls["K"]
+    fig, (left, right) = plt.subplots(1, 2, figsize=(13.5, 4.8),
+                                      gridspec_kw={"width_ratios": [1.15, 1]})
+    sizes = sorted(walls["K"].unique())
+    for colour, K in zip(K_COLOURS, sizes):
+        part = walls[(walls["K"] == K) & (walls["B"] < K)]
+        N = part["instance"].str.extract(r"_N(\d+)_")[0].iloc[0]
+        left.scatter(part["x"], part["lp_short_pct"], s=22, color=colour,
+                     alpha=0.45, edgecolor="none", zorder=2)
+        median = part.groupby("x")["lp_short_pct"].median()
+        left.plot(median.index, median.to_numpy(), color=colour, linewidth=2,
+                  marker="o", markersize=6, zorder=3,
+                  label=f"K = {int(K)}, N = {N}")
+    left.set_xlim(0, 1)
+    left.set_ylim(0, None)
+    left.set_xlabel("budget as a share of K, B / K")
+    left.set_ylabel("LP bound below the optimum (%)")
+    left.legend(loc="upper left", frameon=True, framealpha=0.88,
+                edgecolor=GRID_GREY, fontsize=10)
+    style_axes(left)
+
+    at_k = walls["B"] == walls["K"]
+    height = 0.36
+    labels = list(LP_GAP_PLANS)
+    for offset, (group, mask) in zip(
+            (-height / 2 - 0.01, height / 2 + 0.01),
+            [("budgets 1 to K − 1", ~at_k), ("budget K", at_k)]):
+        part = walls[mask]
+        for row, (column, _) in enumerate(LP_GAP_PLANS.values()):
+            optimal = int((part[column] == part["Opt_NIP"]).sum())
+            share = 100 * optimal / len(part)
+            right.barh(row + offset, share, height=height,
+                       color=BUDGET_GROUPS[group],
+                       label=group if row == 0 else None)
+            right.text(share + 1.5, row + offset, f"{optimal} of {len(part)}",
+                       va="center", fontsize=10.5, color="#1A1A1A")
+    right.set_yticks(range(len(labels)), labels)
+    right.set_ylim(len(labels) - 0.5, -0.5)
+    right.set_xlim(0, 118)
+    right.set_xticks([0, 25, 50, 75, 100])
+    right.set_xlabel("cases where the plan is optimal (%)")
+    right.legend(loc="lower right", frameon=True, framealpha=0.88,
+                 edgecolor=GRID_GREY, fontsize=10)
+    style_axes(right, ygrid=False)
+    fig.tight_layout()
+    return fig
